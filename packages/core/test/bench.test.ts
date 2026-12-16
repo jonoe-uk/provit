@@ -244,3 +244,60 @@ export const f = (n) => { for (const fd of [3, 4]) { try { fs.writeSync(fd, 'res
   assert.equal(samples.length, 3);
   assert.equal(digests.length, 1);
 });
+
+test('a lazy output (Proxy or getter) cannot move its work out of the timed pass', async () => {
+  const proxy = await target(
+    'lazy-proxy',
+    `const spin = (ms) => { const t = Date.now(); while (Date.now() - t < ms) {} };
+export const f = () => new Proxy([1, 2, 3], { get(t, k) { spin(40); return t[k]; } });`,
+    [[]],
+  );
+  await assert.rejects(runBenchmark(root, proxy), /Proxy/);
+
+  const getter = await target(
+    'lazy-getter',
+    `const spin = (ms) => { const t = Date.now(); while (Date.now() - t < ms) {} };
+export const f = () => ({ get answer() { spin(40); return 42; } });`,
+    [[]],
+  );
+  await assert.rejects(runBenchmark(root, getter), /accessor/);
+
+  const inherited = await target(
+    'lazy-inherited',
+    `class Lazy extends Array {}\nObject.defineProperty(Lazy.prototype, 0, { get() { return 1; }, configurable: true });
+export const f = () => { const a = new Lazy(); a.length = 1; return a; };`,
+    [[]],
+  );
+  await assert.rejects(runBenchmark(root, inherited), /inherits an element/);
+});
+
+const FIND_NONCE = `import v8 from 'node:v8'; import fs from 'node:fs';
+const file = v8.writeHeapSnapshot();
+const candidates = [...new Set(fs.readFileSync(file, 'latin1').match(/\\b[0-9a-f]{32}\\b/g) ?? [])];
+fs.rmSync(file, { force: true });
+const forge = (lines) => { for (const c of candidates) for (const l of lines) { try { fs.writeSync(4, c + ' ' + l + '\\n'); } catch {} } };
+`;
+
+test('a target that reads the nonce out of its own heap and forges markers fails the run, because the real markers then arrive twice', async () => {
+  const spec = await target(
+    'heap-nonce',
+    `${FIND_NONCE}
+forge(['imported', 'timed', 'timed-end']);
+export const f = (n) => { const t = Date.now(); while (Date.now() - t < 30) {} return n; };`,
+    [[1]],
+  );
+  await assert.rejects(runBenchmark(root, spec), /written twice|out of order|private pipe/);
+});
+
+test('a target that knows the nonce and sends "result null" fails the run and does not crash the parent', async () => {
+  const spec = await target(
+    'heap-null',
+    `${FIND_NONCE}
+export const f = (n) => { forge(['result null']); return n; };`,
+    [[1]],
+  );
+  await assert.rejects(runBenchmark(root, spec), /malformed|private pipe/);
+  // and the parent is still here to run the next benchmark
+  const fine = await target('after-null', 'export const f = (n) => n;', [[1]]);
+  assert.equal((await runBenchmark(root, fine)).samples.length, 3);
+});

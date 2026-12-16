@@ -159,12 +159,12 @@ export async function diffSummary(worktree: string, baseCommit: string): Promise
 export async function diffFingerprint(
   worktree: string,
   baseCommit: string,
-  opts: { committed?: boolean } = {},
+  opts: { committed?: boolean; ref?: string } = {},
 ): Promise<string> {
   let patch: string;
   if (opts.committed) {
     // What is actually in HEAD, regardless of the index. Used to check a commit hooks may have changed.
-    patch = await git(worktree, ['diff', ...PLAIN_DIFF, '--binary', baseCommit, 'HEAD', ...EXCLUDE_REPORT]);
+    patch = await git(worktree, ['diff', ...PLAIN_DIFF, '--binary', baseCommit, opts.ref ?? 'HEAD', ...EXCLUDE_REPORT]);
   } else {
     await git(worktree, ['add', '-A']);
     patch = await git(worktree, ['diff', '--cached', ...PLAIN_DIFF, '--binary', baseCommit, ...EXCLUDE_REPORT]);

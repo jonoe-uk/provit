@@ -35,7 +35,7 @@ const PHASES: readonly Phase[] = ['start', 'imported', 'timed', 'timed-end'];
 type Result = { ok: true; digests: string[]; previews: string[] } | { ok: false; error: string };
 
 /** Longest line the marker pipe may hold unterminated, and so the longest result accepted. */
-const MAX_LINE = 4 * 2 ** 20;
+const MAX_LINE = 2 ** 20;
 
 export interface RunOnceOptions {
   /** Extra Node flags for the child, e.g. `--cpu-prof` for scan. Never used for timed benchmark runs. */
@@ -95,7 +95,7 @@ export function runOnce(root: string, spec: BenchSpec, extra: RunOnceOptions = {
 
     const settle = () => {
       const r = result!;
-      if (!r.ok) return reject(new BenchError(r.error));
+      if (!r.ok) return reject(new BenchError(String(r.error)));
       const t = stamps;
       const inOrder = PHASES.every((p) => t[p] !== undefined);
       const plausible =
@@ -107,19 +107,26 @@ export function runOnce(root: string, spec: BenchSpec, extra: RunOnceOptions = {
       resolve({ ms, digests: r.digests, previews: r.previews });
     };
 
-    // Lines are "<nonce> <phase>" and one "<nonce> result <json>". Anything else is ignored.
+    const tampered = (what: string) =>
+      finish(() => reject(new BenchError(`${what}: the measured code is writing to the runner's private pipe, so this run cannot be trusted`)));
+
+    // Lines are "<nonce> <phase>" and one "<nonce> result <json>". Anything without the nonce is ignored.
+    // The honest runner writes each marker once, so a second one with the nonce can only come from the
+    // measured code (which can learn the nonce, e.g. from a heap snapshot): the run fails, it is not used.
     const handleLine = (raw: string, arrived: bigint) => {
-      // A target can write an unterminated line that glues junk onto the runner's next marker, so the
-      // nonce is looked for inside the line. Only the runner knows it, so finding it proves the source.
       const at = raw.indexOf(`${nonce} `);
-      if (result || at === -1) return;
+      if (settled || at === -1) return;
+      if (result) return tampered('a second message after the result');
       const rest = raw.slice(at + nonce.length + 1);
       if (rest.startsWith('result ')) {
+        let parsed: unknown;
         try {
-          result = JSON.parse(rest.slice('result '.length)) as Result;
+          parsed = JSON.parse(rest.slice('result '.length));
         } catch {
-          result = { ok: false, error: 'benchmark runner returned a malformed result' };
+          parsed = undefined;
         }
+        const shaped = typeof parsed === 'object' && parsed !== null && typeof (parsed as { ok?: unknown }).ok === 'boolean';
+        result = shaped ? (parsed as Result) : { ok: false, error: 'benchmark runner returned a malformed result' };
         if (extra.waitForExit) {
           // The run is done; only the exit (and the profile write) remains, so swap the run timeout for a short grace period.
           clearTimeout(timer);
@@ -133,18 +140,30 @@ export function runOnce(root: string, spec: BenchSpec, extra: RunOnceOptions = {
         return;
       }
       const index = PHASES.indexOf(rest as Phase);
-      if (index === -1 || stamps[rest as Phase] !== undefined) return;
-      if (index > 0 && stamps[PHASES[index - 1]!] === undefined) return;
+      if (index === -1) return;
+      if (stamps[rest as Phase] !== undefined) return tampered(`marker "${rest}" was written twice`);
+      if (index > 0 && stamps[PHASES[index - 1]!] === undefined) return tampered(`marker "${rest}" came out of order`);
       stamps[rest as Phase] = arrived;
     };
 
     child.stdio[4]?.on('data', (chunk: Buffer) => {
       const arrived = process.hrtime.bigint();
-      pending += chunk.toString('latin1');
-      const lines = pending.split('\n');
-      pending = lines.pop() ?? '';
-      if (pending.length > MAX_LINE) pending = ''; // a target flooding the pipe without newlines
-      for (const line of lines) handleLine(line, arrived);
+      try {
+        // Only look for line ends in the new chunk: a target flooding the pipe without newlines must not
+        // make this callback slow, which would delay the timestamp of the markers behind the flood.
+        const text = chunk.toString('latin1');
+        const end = text.lastIndexOf('\n');
+        if (end === -1) {
+          pending += text;
+          if (pending.length > MAX_LINE) pending = '';
+          return;
+        }
+        const complete = pending + text.slice(0, end);
+        pending = text.slice(end + 1);
+        for (const line of complete.split('\n')) handleLine(line, arrived);
+      } catch (err) {
+        finish(() => reject(new BenchError(`benchmark runner output could not be read: ${(err as Error).message}`)));
+      }
     });
 
     child.once('error', (err) => finish(() => reject(err)));

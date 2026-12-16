@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { gitCommonDir } from './git/index.js';
 
@@ -33,4 +33,10 @@ export async function loadRecord<T>(repo: string, kind: RecordKind, id: string):
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') throw new Error(`no ${kind} with id ${id}`);
     throw err;
   }
+}
+
+/** True if this repository has stored any records of the kind: it is a machine that did measuring. */
+export async function hasRecords(repo: string, kind: RecordKind): Promise<boolean> {
+  const dir = path.join(await gitCommonDir(repo), 'provit', `${kind}s`);
+  return (await readdir(dir).catch(() => [] as string[])).some((f) => f.endsWith('.json'));
 }

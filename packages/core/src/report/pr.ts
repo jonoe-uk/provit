@@ -75,7 +75,7 @@ export async function openPullRequest(opts: PullRequestOptions): Promise<PullReq
   if (!verification.ok) {
     throw new Error(`the report does not check out against git, so no PR:\n  ${verification.problems.join('\n  ')}\nRun report first.`);
   }
-  if ((await diffFingerprint(worktree, comparison.baseCommit, { committed: true })) !== comparison.diffHash) {
+  if ((await diffFingerprint(worktree, comparison.baseCommit, { committed: true, ref: commit })) !== comparison.diffHash) {
     throw new Error('the code on the branch is not the code that was measured (comparison record); no PR. Measure it again.');
   }
   const wantMd = `${renderReport(comparison)}\n`;
@@ -91,6 +91,10 @@ export async function openPullRequest(opts: PullRequestOptions): Promise<PullReq
   await git(worktree, ['remote', 'get-url', remote]).catch(() => {
     throw new Error(`no git remote named "${remote}"; add one or pass another remote`);
   });
+  // Everything above looked at this commit; make sure the branch has not moved since.
+  if ((await git(worktree, ['rev-parse', '--verify', 'HEAD'])).trim() !== commit) {
+    throw new Error('the branch moved while it was being checked; nothing was pushed. Run it again.');
+  }
   await git(worktree, ['push', remote, `${commit}:refs/heads/${comparison.branch}`], { timeoutMs: NETWORK_TIMEOUT_MS });
 
   // The body is the committed copy, written fresh: never a file in the working directory, which could be a symlink.

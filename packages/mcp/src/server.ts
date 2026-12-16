@@ -172,7 +172,7 @@ export function createProvitServer(opts: ProvitServerOptions): McpServer {
         if (open_pr && !opts.allowPr) {
           throw new Error(
             'open_pr is not allowed: this server was started without --allow-pr (or PROVIT_ALLOW_PR=1). ' +
-              'Nothing was done. Call provit_report without open_pr, then ask the user to run: provit pr --comparison ' + comparison,
+              `Nothing was done. Call provit_report without open_pr, then ask the user to run: ${commandLine('pr', ['--comparison', comparison])}`,
           );
         }
         const root = repoOf(repo);

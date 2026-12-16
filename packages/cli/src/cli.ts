@@ -31,7 +31,7 @@ Commands:
   measure    --baseline <id> --worktree <path>         measure the fix and compare
   report     --comparison <id>                         write the proof report and commit with trailers
   pr         --comparison <id> [--remote origin]       push the branch and open a PR (uses your gh login)
-  check      <provit-report.json> [--file-only]        exit non-zero unless the report shows an accepted fix;
+  check      <provit-report.json> [--file-only|--no-record]  exit non-zero unless the report shows an accepted fix;
                                                        checks it against the commit, the code and, where it
                                                        exists, the local measurement record
 

@@ -5,7 +5,7 @@ import { compareSamples, median } from './compare/index.js';
 import { captureEnvironment, environmentMismatches, loadWarning } from './env.js';
 import { checkEquivalence } from './equivalence.js';
 import { loadBaseline } from './baseline.js';
-import { assertWorktreeOf, currentBranch, diffFingerprint, diffSummary, ignoredFiles, repoRoot, REPORT_FILES, withDetachedWorktree, worktreeFingerprint } from './git/index.js';
+import { assertWorktreeOf, currentBranch, gitCommonDir, diffFingerprint, diffSummary, ignoredFiles, repoRoot, REPORT_FILES, withDetachedWorktree, worktreeFingerprint } from './git/index.js';
 import { newId, saveRecord } from './store.js';
 import type { ComparisonRecord } from './types.js';
 
@@ -76,6 +76,20 @@ export async function measureFix(opts: MeasureOptions): Promise<ComparisonRecord
   }
   if (diff.files.length === 0) throw new MeasureRefused('the worktree has no changes to measure');
 
+  // Node resolves bare imports by walking up from the importing file, so a node_modules planted in
+  // PROVIT's own folders could slow one side only. None may exist, before or during the runs.
+  const planted = async () => {
+    const common = await gitCommonDir(repo);
+    return [path.join(common, 'provit', 'tmp'), path.join(common, 'provit', 'worktrees'), path.join(common, 'provit'), common]
+      .map((dir) => path.join(dir, 'node_modules'));
+  };
+  const assertNoPlanted = async () => {
+    for (const dir of await planted()) {
+      if (await exists(dir)) throw new MeasureRefused(`${dir} exists; a node_modules inside PROVIT's folders could change what one side imports`);
+    }
+  };
+  await assertNoPlanted();
+
   const before = await worktreeFingerprint(worktree);
   const { base, fix: after } = await withDetachedWorktree(repo, baseline.baseCommit, async (baseDir) => {
     const baseBefore = await worktreeFingerprint(baseDir);
@@ -84,6 +98,7 @@ export async function measureFix(opts: MeasureOptions): Promise<ComparisonRecord
       // Checked after every run. The fix's code executes next to main's checkout, so a run that edits
       // main to slow it down (or leaves a cache behind for the next run) has to be caught right away.
       afterRun: async () => {
+        await assertNoPlanted();
         if ((await worktreeFingerprint(baseDir)) !== baseBefore) {
           throw new MeasureRefused('a benchmark run changed the checkout of main; the comparison is not trustworthy');
         }

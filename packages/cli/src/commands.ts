@@ -208,7 +208,7 @@ function readReport(file: string, text: string) {
 }
 
 const checkCommand: Command = async (args, io, command) => {
-  const { values, positionals } = parse(args, { ...common, 'file-only': { type: 'boolean', default: false } });
+  const { values, positionals } = parse(args, { ...common, 'file-only': { type: 'boolean', default: false }, 'no-record': { type: 'boolean', default: false } });
   if (positionals.length !== 1) throw new UsageError('check takes exactly one <provit-report.json>');
   const file = path.resolve(io.cwd, positionals[0]!);
   let text: string;
@@ -226,9 +226,9 @@ const checkCommand: Command = async (args, io, command) => {
   if (!values['file-only']) {
     // The default: the report must also agree with the commit and the code in git. A file that merely
     // has the right fields is not evidence.
-    const git = await verifyReportInGit(file);
+    const git = await verifyReportInGit(file, { requireRecord: !values['no-record'] });
     if (!git.ok) {
-      throw new Error(`${file} does not check out against git:\n  ${git.problems.join('\n  ')}\n(--file-only checks the file alone)`);
+      throw new Error(`${file} does not check out against git:\n  ${git.problems.join('\n  ')}\n(--file-only checks the file alone; --no-record accepts a report measured on another machine)`);
     }
     checked = git.crossChecked ? 'record' : 'git';
   }

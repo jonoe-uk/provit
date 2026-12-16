@@ -1,7 +1,7 @@
 import { readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { diffFingerprint, git, isCommitSha } from '../git/index.js';
-import { loadRecord } from '../store.js';
+import { hasRecords, loadRecord } from '../store.js';
 import type { ComparisonRecord } from '../types.js';
 import { renderReportJson } from './index.js';
 import { readTrailers } from './publish.js';
@@ -28,7 +28,16 @@ export interface GitVerification {
  * It cannot prove the measurements were honest (that needs the measuring machine's records);
  * it proves the report, the commit and the code belong together.
  */
-export async function verifyReportInGit(file: string): Promise<GitVerification> {
+export interface VerifyOptions {
+  /**
+   * On a machine that has PROVIT measurement records (the one that measured), the report must match one
+   * of them: an `id` naming no record is a forgery, not a CI checkout. Default true. Pass false for a
+   * report measured elsewhere (e.g. a PR branch fetched onto a machine that has its own records).
+   */
+  requireRecord?: boolean;
+}
+
+export async function verifyReportInGit(file: string, opts: VerifyOptions = {}): Promise<GitVerification> {
   const problems: string[] = [];
   const abs = path.resolve(file);
 
@@ -95,14 +104,19 @@ export async function verifyReportInGit(file: string): Promise<GitVerification> 
   // The stronger check, when this machine has the measurement record: the report must be exactly what
   // the record renders to. Editing the report and amending the commit message cannot get past this.
   let crossChecked = false;
-  if (/^cmp-\d{14}-[0-9a-f]{4}$/.test(String(report.id))) {
-    const record = await loadRecord<ComparisonRecord>(top, 'comparison', String(report.id)).catch(() => undefined);
-    if (record) {
-      crossChecked = true;
-      if (renderReportJson(record) !== committedText) {
-        problems.push(`the report differs from the measurement record ${report.id} that PROVIT stored when it measured`);
-      }
+  const record = /^cmp-\d{14}-[0-9a-f]{4}$/.test(String(report.id))
+    ? await loadRecord<ComparisonRecord>(top, 'comparison', String(report.id)).catch(() => undefined)
+    : undefined;
+  if (record) {
+    crossChecked = true;
+    if (renderReportJson(record) !== committedText) {
+      problems.push(`the report differs from the measurement record ${report.id} that PROVIT stored when it measured`);
     }
+  } else if ((opts.requireRecord ?? true) && (await hasRecords(top, 'comparison'))) {
+    problems.push(
+      `this machine has PROVIT measurement records but none is ${String(report.id)}, so the report was not measured here ` +
+        '(pass --no-record if it was measured elsewhere and you accept a consistency check only)',
+    );
   }
 
   return { ok: problems.length === 0, problems, commit, crossChecked };

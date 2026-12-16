@@ -256,6 +256,20 @@ describe('scan, baseline, worktree, measure, report', { concurrency: false }, ()
     assert.match(r.err, /Provit-Equivalent: no, the report says yes/);
   });
 
+  test('on the measuring machine a report whose id names no stored record is refused, unless --no-record says it was measured elsewhere', async () => {
+    const { wt, file } = await reported();
+    const report = JSON.parse(await readFile(file, 'utf8'));
+    report.id = 'cmp-20991231235959-0000';
+    await writeFile(file, JSON.stringify(report, null, 2));
+    await git(wt.path, ['-c', 'user.name=x', '-c', 'user.email=x@x.invalid', 'commit', '-qa', '--amend', '--no-edit', '--no-verify']);
+    const r = await provit('.', 'check', file);
+    assert.equal(r.code, EXIT.error);
+    assert.match(r.err, /none is cmp-20991231235959-0000/);
+    const elsewhere = await provit('.', 'check', '--no-record', file);
+    assert.equal(elsewhere.code, EXIT.accepted);
+    assert.match(elsewhere.out, /not that the numbers were measured here/);
+  });
+
   test('check needs a git repository unless --file-only is given', async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'provit-nogit-'));
     const { file } = await reported();
