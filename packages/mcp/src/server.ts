@@ -63,8 +63,8 @@ export function createProvitServer(opts: ProvitServerOptions): McpServer {
     {
       title: 'Find slow functions',
       description:
-        'Profiles one run of the benchmark on the base branch and ranks the repository functions by self time. ' +
-        'Start here to choose what to fix. Needs a committed provit.bench.json.',
+        'Profiles one run of the benchmark on the base branch and ranks the repository functions (or, for a React spec, components) by self time. ' +
+        'Start here to choose what to fix. Needs a committed provit.bench.json (React apps: one provit.<metric>.bench.json per metric).',
       inputSchema: z.object({
         repo: repoArg,
         spec: z.string().optional().describe('Benchmark spec path in the repo; optional if there is exactly one.'),
@@ -88,7 +88,7 @@ export function createProvitServer(opts: ProvitServerOptions): McpServer {
     {
       title: 'Measure the base branch',
       description:
-        'Runs the benchmark 10 times on the base commit, each in a fresh process, and stores the result. ' +
+        'Runs the benchmark 10 times on the base commit, each in a fresh process (React specs: a fresh headless Chrome), and stores the result. ' +
         'Returns a baseline id for provit_worktree and provit_measure. Takes tens of seconds.',
       inputSchema: z.object({
         repo: repoArg,
@@ -132,7 +132,7 @@ export function createProvitServer(opts: ProvitServerOptions): McpServer {
       title: 'Measure the fix',
       description:
         'Measures the fix in the worktree against main, alternating runs of both in the same session, and checks ' +
-        'that outputs are identical. Verdict "improved" means at least 5% faster and more than twice the run-to-run noise. ' +
+        'that outputs are identical. Verdict "improved" means at least 5% faster and more than twice the run-to-run noise (an exact count, render-count, improves on any drop). ' +
         'A faster fix whose outputs differ is not accepted. Takes tens of seconds to minutes.',
       inputSchema: z.object({
         repo: repoArg,

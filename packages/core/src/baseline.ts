@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
-import { assertRuns, runBenchmark, parseSpec } from './bench/index.js';
+import { assertRuns, probeBrowser, runBenchmark, parseSpec } from './bench/index.js';
 import { summarise } from './compare/index.js';
 import { captureEnvironment, loadWarning } from './env.js';
+import type { Metric } from './metrics.js';
 import { addWorktree, git, isCommitSha, readFileAtRef, repoRoot, resolveCommit, withDetachedWorktree, type FixWorktree } from './git/index.js';
 import { loadRecord, newId, saveRecord } from './store.js';
 import type { BaselineRecord } from './types.js';
@@ -16,7 +17,7 @@ export interface BaselineOptions {
   runs?: number;
   /** The exact command a person can run to reproduce this, recorded in the report. */
   command?: string;
-  onRun?: (info: { run: number; of: number; ms: number }) => void;
+  onRun?: (info: { run: number; of: number; value: number; metric: Metric }) => void;
 }
 
 /**
@@ -31,7 +32,7 @@ export async function createBaseline(opts: BaselineOptions): Promise<BaselineRec
   const spec = parseSpec(specText);
   if (opts.runs !== undefined) spec.runs = assertRuns(opts.runs);
 
-  const env = captureEnvironment();
+  const env = captureEnvironment({ browser: await probeBrowser(spec) });
   const result = await withDetachedWorktree(repo, baseCommit, (dir) =>
     runBenchmark(dir, spec, { onRun: opts.onRun }),
   );

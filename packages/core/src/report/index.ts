@@ -1,17 +1,22 @@
+import { formatMetric, METRICS } from '../metrics.js';
 import type { ComparisonRecord } from '../types.js';
 
-const ms = (n: number) => `${n < 10 ? n.toFixed(2) : n.toFixed(1)} ms`;
 const pct = (n: number) => `${n > 0 ? '+' : n < 0 ? '-' : ''}${Math.abs(n * 100).toFixed(1)}%`;
 const mark = (ok: boolean) => (ok ? 'pass' : 'fail');
 
 export function headline(c: ComparisonRecord): string {
+  const fmt = (n: number) => formatMetric(c.metric, n);
   const change = pct(c.stats.changePct);
   if (!c.equivalence.equivalent) return `${c.specName}: outputs changed, so this is not a valid fix (${change} median)`;
+  const { better, worse, kind } = { ...METRICS[c.metric], kind: METRICS[c.metric].kind };
+  const verb = kind === 'count' ? 'has' : 'is';
+  const size = `${Math.abs(c.stats.changePct * 100).toFixed(1)}%`;
+  const medians = `median ${fmt(c.stats.before.median)} to ${fmt(c.stats.after.median)}`;
   switch (c.verdict) {
     case 'improved':
-      return `${c.specName} is ${Math.abs(c.stats.changePct * 100).toFixed(1)}% faster (median ${ms(c.stats.before.median)} to ${ms(c.stats.after.median)})`;
+      return `${c.specName} ${verb} ${size} ${better} (${medians})`;
     case 'regressed':
-      return `${c.specName} is ${Math.abs(c.stats.changePct * 100).toFixed(1)}% slower (median ${ms(c.stats.before.median)} to ${ms(c.stats.after.median)})`;
+      return `${c.specName} ${verb} ${size} ${worse} (${medians})`;
     default:
       return `${c.specName}: no clear change (${change} median)`;
   }
@@ -20,6 +25,8 @@ export function headline(c: ComparisonRecord): string {
 /** The proof report, as markdown. Becomes the PR description in a later slice. */
 export function renderReport(c: ComparisonRecord, opts: { verifierNote?: string } = {}): string {
   const { stats } = c;
+  const ms = (n: number) => formatMetric(c.metric, n);
+  const exact = METRICS[c.metric].kind === 'count';
   const lines: string[] = [];
   const push = (...l: string[]) => lines.push(...l);
 
@@ -40,8 +47,13 @@ export function renderReport(c: ComparisonRecord, opts: { verifierNote?: string 
   push(`| Runs | ${stats.before.n} | ${stats.after.n} | |`, '');
 
   push('## Verdict', '');
-  push(`- Minimum gain (at least 5%): ${mark(stats.passMinGain)}, change ${pct(stats.changePct)}`);
-  push(`- Beyond noise (more than 2x the larger noise, ${ms(2 * stats.noise)}): ${mark(stats.passNoise)}, change ${ms(Math.abs(stats.delta))}`);
+  if (exact) {
+    // An exact count has no run-to-run noise to measure against: any drop counts.
+    push(`- Exact count (no noise, no minimum gain): any drop counts. ${mark(c.verdict === 'improved')}, change ${stats.delta > 0 ? '+' : stats.delta < 0 ? '-' : ''}${ms(Math.abs(stats.delta))}`);
+  } else {
+    push(`- Minimum gain (at least 5%): ${mark(stats.passMinGain)}, change ${pct(stats.changePct)}`);
+    push(`- Beyond noise (more than 2x the larger noise, ${ms(2 * stats.noise)}): ${mark(stats.passNoise)}, change ${ms(Math.abs(stats.delta))}`);
+  }
   push(`- Mann-Whitney U (supporting evidence, not a gate): p = ${stats.mannWhitneyP < 0.0001 ? '<0.0001' : stats.mannWhitneyP.toFixed(4)}`);
   push(`- Output equivalence: ${mark(c.equivalence.equivalent)}, ${c.equivalence.checked - c.equivalence.mismatches.length} of ${c.equivalence.checked} inputs matched`);
   for (const m of c.equivalence.mismatches) push(`  - input ${m.index}: expected \`${m.expected}\`, got \`${m.actual}\``);

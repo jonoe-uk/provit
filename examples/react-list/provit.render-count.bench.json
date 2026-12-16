@@ -1,0 +1,16 @@
+{
+  "kind": "react",
+  "name": "contacts-filter-render-count",
+  "metric": "render-count",
+  "component": { "module": "examples/react-list/src/App.jsx", "export": "default" },
+  "warmup": [
+    { "type": "type", "selector": "input[name=filter]", "text": "q" },
+    { "type": "press", "selector": "input[name=filter]", "key": "Backspace" }
+  ],
+  "interactions": [
+    { "type": "type", "selector": "input[name=filter]", "text": "a" },
+    { "type": "type", "selector": "input[name=filter]", "text": "n" },
+    { "type": "click", "selector": "button" }
+  ],
+  "runs": 10
+}

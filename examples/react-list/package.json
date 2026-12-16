@@ -1,0 +1,11 @@
+{
+  "name": "example-react-list",
+  "version": "0.0.0",
+  "private": true,
+  "description": "A searchable contact list with a planted slowdown, for PROVIT's React benchmarks.",
+  "type": "module",
+  "dependencies": {
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  }
+}

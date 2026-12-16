@@ -10,6 +10,7 @@ npm test             # node:test via tsx, all packages
 npm run typecheck    # tsc, no emit
 npm run build        # esbuild: packages/cli/dist/provit.mjs and packages/mcp/dist/provit-mcp.mjs, runner files beside each
 npm run day1         # full loop through the core API on examples/node-fib in a scratch git repo
+npm run provit -- scan --repo <repo> --spec examples/react-list/provit.render-count.bench.json   # a React spec (one per metric)
 npm run provit -- <command>   # the CLI from source: scan, baseline, worktree, measure, report, check
 ```
 
@@ -31,11 +32,11 @@ Never commit or push unless asked.
 
 ## Layout
 
-- `packages/core` (`@jonoe/provit-core`): the engine. `bench/` (spec, child-process runner, canonical output digests), `detect/` (scan: CPU-profile ranking), `compare/` (median, noise, Mann-Whitney, verdict), `git/` (worktrees, reading files at a ref), `fixer/` (interface only), `report/` (render, plus `publish.ts`: report files and the trailer commit). Top level: `baseline.ts`, `measure.ts`, `store.ts`, `env.ts`, `equivalence.ts`.
+- `packages/core` (`@jonoe/provit-core`): the engine. `bench/` (spec, child-process runner, canonical output digests, and `react.ts` + `react-hook.js` + `react-harness.js` for React specs), `metrics.ts` (the metric registry: kind, wording, formatting), `detect/` (scan: CPU-profile ranking), `compare/` (median, noise, Mann-Whitney, verdict), `git/` (worktrees, reading files at a ref), `fixer/` (interface only), `report/` (render, plus `publish.ts`: report files and the trailer commit). Top level: `baseline.ts`, `measure.ts`, `store.ts`, `env.ts`, `equivalence.ts`.
 - `packages/cli` (`@jonoe/provit`): `cli.ts` (dispatch, exit codes), `commands.ts` (seven commands, `node:util` parseArgs, no dependencies). `npm run build` bundles it with `bin: provit`; still `private` until the Day 6 publish.
 - `packages/mcp` (`@jonoe/provit-mcp`): `server.ts` (`createProvitServer`: five tools, zod inputs), `main.ts` (stdio, `--allow-pr`). CLI and MCP stay thin: no measurement logic outside core, and the summaries both return come from `core/src/summary.ts`.
-- `scripts/build.mjs`: esbuild bundles. `runner.mjs` and `canonical.mjs` are copied beside each bundle because the runner starts as its own bare `node` process.
-- `examples/`: small apps with planted slowdowns. They double as end-to-end tests.
+- `scripts/build.mjs`: esbuild bundles. `runner.mjs` and `canonical.mjs` are copied beside each bundle because the runner starts as its own bare `node` process. `react-hook.js` and `react-harness.js` are copied beside it too (they are bundled into the page at run time), and `esbuild` and `playwright-core` stay external, loaded only for a React spec.
+- `examples/`: small apps with planted slowdowns (`node-fib`, `react-list`). They double as end-to-end tests. A React example needs `react` and `react-dom`: the tests link the repo's `node_modules` into the scratch repo root (git-excluded).
 - `packages/core/test/fixtures/`: candidate fixes used by tests. Keep them out of `examples/` so an agent working on an example cannot read the answer.
 
 ## Rules that must not be broken
@@ -50,6 +51,19 @@ Never commit or push unless asked.
 8. `loadBaseline` re-reads the spec at the base commit, checks its hash, and requires the commit to still be on `baseRef` (never a `provit/*` branch). Samples and digests in the record are trusted as written: records are not tamper-proof against something with write access to `.git`.
 9. Run git with `execFile`, never a shell. Ids, commits and paths from callers are validated before use.
 10. Known limits: measured code shares a process with the runner, so code that patches `JSON` or `Array.prototype` could still fake the output digests (timing is the parent's and a forged marker fails the run, so that part holds). A fix can still write outside the temp dir, the worktree and main's checkout (e.g. `$HOME`) or leave a detached grandchild process; only a real sandbox closes that. The diff review and the independent verifier cover these. Specs are timed whole: keep import time and per-run setup honest, because they count.
+
+## React specs (Day 4)
+
+A spec has `kind: "node"` (the default; old specs have no `kind`) or `kind: "react"`. **One metric per React spec**; a repo carries one spec per metric (`provit.<metric>.bench.json`), so a comparison, report and trailer set is always about one number.
+
+- Metrics: `render-time` (sum of React Profiler `actualDuration`, ms), `render-count` (components that really re-rendered, an exact count: any drop counts, no noise rule), `interaction-latency` (parent-side clock from each interaction until two quiet animation frames, ms, summed). Node specs stay `time-ms`. `metrics.ts` is the one place that knows the kind and the wording; `measure`, the report and the CLI use it, never a literal `ms`.
+- A run is a fresh headless Chrome (the installed Google Chrome via `playwright-core`, `channel: 'chrome'`; `PROVIT_BROWSER` points at another executable; **no browser is ever downloaded**), offline, fixed viewport, UTC. The component is bundled by esbuild in memory from the checkout (`react-dom/client` aliased to the profiling build: production mode with the Profiler on) and injected with `addScriptTag`, so nothing is written into the checkout. React and react-dom come from the repo's own `node_modules`.
+- Render count comes from a minimal fake `__REACT_DEVTOOLS_GLOBAL_HOOK__` that walks fibres on each commit the way DevTools does (a component counts when `PerformedWork` is set and React did not skip its subtree). It relies on React fibre internals, so it is tested to exact numbers (515 before, 171 after the memo fix on `react-list`) and React is pinned.
+- Equivalence is the DOM: `#root`'s `innerHTML`, read from outside the page after mount and after each measured interaction, digested in Node. A spec's output count is `1 + interactions`, not `inputs.length` (`outputCount`).
+- Warm-up interactions run first and are not measured (the first interaction in a fresh page is cold: about 900 ms against 30 ms). `includeMount` measures the first render instead, and disallows warm-up.
+- The browser version is part of the environment and must match between baseline and measure.
+- `scan` on a React spec ranks components by own render time (Profiler `selfBaseDuration`) with render counts. The file and line are found by name in the bundled repository files: a heuristic, and library components are left out.
+- **Known limits (in addition to rule 10):** render time and render count are counted inside the page, so a hostile fix can fake them. Only the DOM digests and interaction latency are read from outside. The Day 3 forgery defences (parent clock, marker nonce) do not carry over to the in-page metrics: the diff review and the verifier cover this. The component's tsconfig and imports come from the checkout, so a fix can change how it is bundled; that shows in the diff.
 
 ## Conventions
 
@@ -87,4 +101,4 @@ CLI: every human output ends with `Ran: <exact command>` (paths made absolute); 
 
 ## Status
 
-Days 1 to 3 of 7 done (Node core, CLI, trailers, MCP server, build, PR opening, git-verified check, interleaved measuring). The MCP server is tested over real stdio with the official MCP client, not yet by hand in Claude Code, Cursor and VS Code. Next: Day 4, React. Day 6: publish (bundle core into both packages, add LICENSE, decide on package-lock.json).
+Days 1 to 4 of 7 done (Node core, CLI, trailers, MCP server, build, PR opening, git-verified check, interleaved measuring, React specs). The MCP server is tested over real stdio with the official MCP client, not yet by hand in Claude Code, Cursor and VS Code. Next: Day 5, the Claude Code plugin. Day 6: publish (bundle core into both packages, add LICENSE, decide on package-lock.json).

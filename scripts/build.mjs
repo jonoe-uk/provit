@@ -1,6 +1,9 @@
 // Bundles the CLI and the MCP server into one file each, with core and its dependencies inside, so
 // `npx -y @jonoe/provit-mcp` needs nothing but Node. The benchmark runner is NOT bundled: it is
 // started as its own bare `node` process, so runner.mjs and canonical.mjs are copied next to each bundle.
+// React specs bundle the user's component at run time, so esbuild (it has a native binary) and
+// playwright-core stay external, loaded only when a React spec runs, and the two page-side files
+// (react-hook.js, react-harness.js) are copied next to the bundle for that bundling to read.
 import { build } from 'esbuild';
 import { chmod, copyFile, mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
@@ -32,9 +35,10 @@ for (const { entry, out } of targets) {
     target: 'node22',
     banner: { js: banner },
     legalComments: 'none',
+    external: ['esbuild', 'playwright-core'],
     logLevel: 'warning',
   });
   await chmod(outfile, 0o755);
-  for (const file of ['runner.mjs', 'canonical.mjs']) await copyFile(path.join(bench, file), path.join(path.dirname(outfile), file));
+  for (const file of ['runner.mjs', 'canonical.mjs', 'react-hook.js', 'react-harness.js']) await copyFile(path.join(bench, file), path.join(path.dirname(outfile), file));
   console.log(`built ${out}`);
 }

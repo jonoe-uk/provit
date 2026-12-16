@@ -4,6 +4,8 @@ import {
   createBaseline,
   createFixWorktree,
   exitFor,
+  formatMetric,
+  type Metric,
   resolveSpec,
   headline,
   loadRecord,
@@ -52,8 +54,8 @@ async function specFor(repo: string, base: string, given?: string): Promise<stri
 /** The exact command, so a person can run it again. */
 const ran = (command: string) => `\nRan: ${command}\n`;
 
-const progress = (io: Io, label?: string) => (i: { side?: 'base' | 'fix'; run: number; of: number; ms: number }) =>
-  io.err(`  ${label ?? (i.side === 'base' ? 'main  ' : 'fix   ')} ${String(i.run).padStart(2)}/${i.of}  ${ms(i.ms)}\n`);
+const progress = (io: Io, label?: string) => (i: { side?: 'base' | 'fix'; run: number; of: number; value: number; metric: Metric }) =>
+  io.err(`  ${label ?? (i.side === 'base' ? 'main  ' : 'fix   ')} ${String(i.run).padStart(2)}/${i.of}  ${formatMetric(i.metric, i.value)}\n`);
 
 const scanCommand: Command = async (args, io, command) => {
   const { values } = parse(args, {
@@ -71,10 +73,10 @@ const scanCommand: Command = async (args, io, command) => {
     io.out(`${JSON.stringify(result, null, 2)}\n`);
     return EXIT.accepted;
   }
-  io.out(`Profiled one run of ${specPath} on ${result.baseRef} (${result.baseCommit.slice(0, 7)}), ${ms(result.totalMs)} sampled.\n`);
+  io.out(`Profiled one run of ${specPath} on ${result.baseRef} (${result.baseCommit.slice(0, 7)}), ${ms(result.totalMs)} ${result.candidates[0]?.renders === undefined ? 'sampled' : 'of component render time'}.\n`);
   if (result.candidates.length === 0) io.out('No functions from this repository showed up in the profile.\n');
   for (const c of result.candidates) {
-    io.out(`  ${c.rank}  ${c.function}  ${c.file}:${c.line}  ${ms(c.selfMs)} self, ${c.selfPct.toFixed(1)}% of the run\n`);
+    io.out(`  ${c.rank}  ${c.function}  ${c.file}:${c.line}  ${ms(c.selfMs)} self, ${c.selfPct.toFixed(1)}% of the run${c.renders === undefined ? '' : `, ${c.renders} render${c.renders === 1 ? '' : 's'}`}\n`);
   }
   io.out(`\nNext: provit baseline --spec ${specPath}\n${ran(command)}`);
   return EXIT.accepted;
@@ -102,7 +104,8 @@ const baselineCommand: Command = async (args, io, command) => {
     io.out(`${JSON.stringify(summaryOfBaseline(b), null, 2)}\n`);
     return EXIT.accepted;
   }
-  io.out(`Baseline ${b.id}\n  median ${ms(b.summary.median)}, noise ${ms(b.summary.noise)}, ${b.summary.n} runs, ${b.baseRef} at ${b.baseCommit.slice(0, 7)}\n`);
+  const fmt = (n: number) => formatMetric(b.spec.metric, n);
+  io.out(`Baseline ${b.id}\n  ${b.spec.metric} median ${fmt(b.summary.median)}, noise ${fmt(b.summary.noise)}, ${b.summary.n} runs, ${b.baseRef} at ${b.baseCommit.slice(0, 7)}\n`);
   for (const w of b.warnings) io.out(`  warning: ${w}\n`);
   io.out(`\nNext: provit worktree --baseline ${b.id}\n${ran(command)}`);
   return EXIT.accepted;
@@ -135,7 +138,7 @@ const measureCommand: Command = async (args, io, command) => {
     return code;
   }
   io.out(`${headline(c)}\n`);
-  io.out(`  verdict ${c.verdict}, change ${pct(c.stats.changePct)}, noise ${ms(c.stats.noise)}, p = ${c.stats.mannWhitneyP.toFixed(4)}\n`);
+  io.out(`  verdict ${c.verdict}, change ${pct(c.stats.changePct)}, noise ${formatMetric(c.metric, c.stats.noise)}, p = ${c.stats.mannWhitneyP.toFixed(4)}\n`);
   io.out(`  outputs ${c.equivalence.equivalent ? 'matched' : 'DID NOT match'} on ${c.equivalence.checked} inputs\n`);
   for (const m of c.equivalence.mismatches) io.out(`    input ${m.index}: expected ${m.expected}, got ${m.actual}\n`);
   for (const w of c.warnings) io.out(`  warning: ${w}\n`);

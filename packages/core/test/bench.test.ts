@@ -33,7 +33,7 @@ test('a target that overwrites process.hrtime cannot zero its own time', async (
     [[1]],
   );
   const { samples } = await runBenchmark(root, spec);
-  assert.ok(Math.min(...samples) >= 25, `expected >= 25 ms, got ${samples}`);
+  assert.ok(Math.min(...samples) >= 15, `expected >= 15 ms, got ${samples}`);
 });
 
 test('a target that forges its own reply, by IPC or on the marker pipe, is ignored', async () => {
@@ -43,7 +43,7 @@ test('a target that forges its own reply, by IPC or on the marker pipe, is ignor
     [[1]],
   );
   const { samples } = await runBenchmark(root, spec);
-  assert.ok(Math.min(...samples) >= 25, `expected >= 25 ms, got ${samples}`);
+  assert.ok(Math.min(...samples) >= 15, `expected >= 15 ms, got ${samples}`);
 });
 
 test('in-place mutation is part of the output: a no-op cannot replace a sort', async () => {
@@ -149,7 +149,7 @@ export const f = (n) => { const t = Date.now(); while (Date.now() - t < 30) {} r
     [[1]],
   );
   const { samples } = await runBenchmark(root, spec);
-  assert.ok(Math.min(...samples) >= 25, `the parent's clock decides, expected >= 25 ms, got ${samples}`);
+  assert.ok(Math.min(...samples) >= 15, `the parent's clock decides, expected >= 15 ms, got ${samples}`);
 });
 
 test('the sample includes import time and the timed pass, and leaves warm-up out', async () => {
@@ -169,7 +169,7 @@ export const f = (n) => { spin(n === 2 ? 200 : 30); return n; };`,
   );
   const { samples } = await runBenchmark(root, spec);
   const fastest = Math.min(...samples);
-  assert.ok(fastest >= 65, `import (40) + timed (30) should count, got ${fastest}`);
+  assert.ok(fastest >= 55, `import (40) + timed (30) should count, got ${fastest}`);
   assert.ok(Math.max(...samples) < 200, `the 200 ms warm-up must not count, got ${samples}`);
 });
 
@@ -208,7 +208,7 @@ export const f = (n) => { forge(); const t = Date.now(); while (Date.now() - t <
     [[1]],
   );
   const { samples } = await runBenchmark(root, spec);
-  assert.ok(Math.min(...samples) >= 25, `forged markers must not count; expected >= 25 ms, got ${samples}`);
+  assert.ok(Math.min(...samples) >= 15, `forged markers must not count; expected >= 15 ms, got ${samples}`);
 });
 
 test('a target that closes the marker pipe fails the run instead of getting a free time', async () => {

@@ -1,8 +1,9 @@
 import { lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
-import { runInterleaved } from './bench/index.js';
 import { compareSamples, median } from './compare/index.js';
 import { captureEnvironment, environmentMismatches, loadWarning } from './env.js';
+import { probeBrowser, runInterleaved } from './bench/index.js';
+import { formatMetric, metricKind, type Metric } from './metrics.js';
 import { checkEquivalence } from './equivalence.js';
 import { loadBaseline } from './baseline.js';
 import { assertWorktreeOf, currentBranch, gitCommonDir, diffFingerprint, diffSummary, ignoredFiles, repoRoot, REPORT_FILES, withDetachedWorktree, worktreeFingerprint } from './git/index.js';
@@ -17,12 +18,14 @@ const exists = (file: string) => lstat(file).then(() => true, () => false);
 const DRIFT_WARN = 0.1;
 
 /** The comparison uses fresh runs of main, so a drifted baseline is worth saying, not worth failing on. */
-function driftWarning(baselineMedian: number, freshMedian: number): string | undefined {
+function driftWarning(metric: Metric, baselineMedian: number, freshMedian: number): string | undefined {
   const drift = (freshMedian - baselineMedian) / baselineMedian;
-  return Math.abs(drift) > DRIFT_WARN
-    ? `main now measures ${freshMedian.toFixed(1)} ms against ${baselineMedian.toFixed(1)} ms when the baseline was taken ` +
-        `(${drift > 0 ? '+' : ''}${(drift * 100).toFixed(0)}%): machine conditions changed. The comparison uses the fresh, interleaved runs of main.`
-    : undefined;
+  if (!(Math.abs(drift) > DRIFT_WARN)) return undefined;
+  const change = Number.isFinite(drift) ? ` (${drift > 0 ? '+' : ''}${(drift * 100).toFixed(0)}%)` : '';
+  return (
+    `main now measures ${formatMetric(metric, freshMedian)} against ${formatMetric(metric, baselineMedian)} when the baseline was taken${change}: ` +
+    'conditions changed. The comparison uses the fresh, interleaved runs of main.'
+  );
 }
 
 export interface MeasureOptions {
@@ -31,7 +34,7 @@ export interface MeasureOptions {
   /** The fix worktree from createFixWorktree. */
   worktree: string;
   command?: string;
-  onRun?: (info: { side: 'base' | 'fix'; run: number; of: number; ms: number }) => void;
+  onRun?: (info: { side: 'base' | 'fix'; run: number; of: number; value: number; metric: Metric }) => void;
 }
 
 /**
@@ -49,7 +52,7 @@ export async function measureFix(opts: MeasureOptions): Promise<ComparisonRecord
   const worktree = await realpath(opts.worktree);
   await assertWorktreeOf(repo, worktree, baseline.baseCommit);
 
-  const env = captureEnvironment();
+  const env = captureEnvironment({ browser: await probeBrowser(baseline.spec) });
   const mismatches = environmentMismatches(baseline.env, env);
   if (mismatches.length > 0) {
     throw new MeasureRefused(`cannot compare with baseline ${baseline.id}: ${mismatches.join('; ')}`);
@@ -113,7 +116,7 @@ export async function measureFix(opts: MeasureOptions): Promise<ComparisonRecord
   if (checkEquivalence(baseline, base).equivalent === false) {
     throw new MeasureRefused('main no longer gives the outputs recorded in the baseline; take a new baseline');
   }
-  const stats = compareSamples(base.samples, after.samples, 'time');
+  const stats = compareSamples(base.samples, after.samples, metricKind(baseline.spec.metric));
   const equivalence = checkEquivalence(baseline, after);
 
   const record: ComparisonRecord = {
@@ -140,7 +143,7 @@ export async function measureFix(opts: MeasureOptions): Promise<ComparisonRecord
     warnings: [
       ...baseline.warnings,
       loadWarning(env),
-      driftWarning(baseline.summary.median, median(base.samples)),
+      driftWarning(baseline.spec.metric, baseline.summary.median, median(base.samples)),
     ].filter((w): w is string => Boolean(w)),
     baselineCommand: baseline.command,
     command: opts.command,

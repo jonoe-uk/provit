@@ -13,6 +13,7 @@ export { MAX_ATTEMPTS, type Fixer, type FixRequest, type FixResult } from './fix
 export type { BaselineRecord, ComparisonRecord } from './types.js';
 export { git, diffFingerprint } from './git/index.js';
 export { commandLine, quoteArg } from './command.js';
+export { METRICS, REACT_METRICS, formatMetric, metricKind, type Metric } from './metrics.js';
 export { summaryOfBaseline, summaryOfComparison, exitFor, EXIT_CODES } from './summary.js';
 export { verifyReportInGit, type GitVerification } from './report/verify.js';
 export { openPullRequest, type PullRequest, type PullRequestOptions } from './report/pr.js';

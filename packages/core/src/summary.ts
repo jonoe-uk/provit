@@ -8,6 +8,7 @@ import type { BaselineRecord, ComparisonRecord } from './types.js';
 export function summaryOfBaseline(b: BaselineRecord) {
   return {
     id: b.id,
+    metric: b.spec.metric,
     specPath: b.specPath,
     baseRef: b.baseRef,
     baseCommit: b.baseCommit,
@@ -22,6 +23,7 @@ export function summaryOfBaseline(b: BaselineRecord) {
 export function summaryOfComparison(c: ComparisonRecord) {
   return {
     id: c.id,
+    metric: c.metric,
     headline: headline(c),
     verdict: c.verdict,
     accepted: c.accepted,
