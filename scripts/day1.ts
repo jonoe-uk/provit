@@ -6,8 +6,8 @@ import { createBaseline, createFixWorktree, measureFix, publishReport } from '..
 import { FIB_FILE, FIB_SPEC, FIXTURES, makeScratchRepo } from '../packages/core/test/helpers.js';
 
 const command = 'npm run day1';
-const tick = (phase: string) => (i: { run: number; of: number; ms: number }) =>
-  console.log(`  ${phase} ${String(i.run).padStart(2)}/${i.of}  ${i.ms.toFixed(1)} ms`);
+const tick = (phase: string) => (i: { run: number; of: number; value: number }) =>
+  console.log(`  ${phase} ${String(i.run).padStart(2)}/${i.of}  ${i.value.toFixed(1)} ms`);
 
 const repo = await makeScratchRepo();
 console.log(`scratch repo: ${repo}\n`);

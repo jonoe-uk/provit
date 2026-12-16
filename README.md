@@ -2,7 +2,7 @@
 
 **Prove every change.** PROVIT finds a performance slowdown in a React or Node project, gets it fixed on an isolated git branch, and proves the fix with before-and-after measurements. Open source, Apache-2.0, from jonoe̸.
 
-Status: pre-release. Days 1 to 3 of the v0.1 build: the Node measurement core, the CLI and the MCP server work end to end.
+Status: pre-release. Days 1 to 4 of the v0.1 build: the Node and React measurement core, the CLI and the MCP server work end to end.
 
 ```bash
 npm install
@@ -10,6 +10,16 @@ npm test
 npm run day1   # baseline, worktree, fix, measure, report on examples/node-fib
 npm run provit -- help   # the CLI, from source
 ```
+
+## React
+
+A React spec measures one metric per spec: `render-time`, `render-count` (an exact count of components that re-rendered) or `interaction-latency`. It runs in a fresh headless Chrome, so PROVIT needs Google Chrome installed (set `PROVIT_BROWSER` to use another Chrome or Chromium executable; no browser is downloaded). Your repository needs `react` and `react-dom` installed.
+
+```bash
+npm run provit -- scan --repo <repo> --spec examples/react-list/provit.render-count.bench.json
+```
+
+`examples/react-list` has a planted slowdown and one spec per metric.
 
 ## Use it from an agent (MCP)
 

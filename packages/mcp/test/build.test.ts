@@ -7,7 +7,7 @@ import path from 'node:path';
 import { before, describe, test } from 'node:test';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
-import { FIB_FILE, FIXTURES, makeScratchRepo, REPO_ROOT } from '../../core/test/helpers.js';
+import { FIB_FILE, FIXTURES, makeScratchRepo, REACT_FILE, REACT_SPEC, REPO_ROOT } from '../../core/test/helpers.js';
 
 const BUILT_CLI = path.join(REPO_ROOT, 'packages/cli/dist/provit.mjs');
 const BUILT_MCP = path.join(REPO_ROOT, 'packages/mcp/dist/provit-mcp.mjs');
@@ -39,7 +39,7 @@ describe('built bundles', () => {
 
   test('each bundle ships with the runner files next to it and a shebang', async () => {
     for (const dir of [path.dirname(CLI), path.dirname(MCP)]) {
-      for (const f of ['runner.mjs', 'canonical.mjs']) assert.ok((await stat(path.join(dir, f))).isFile(), `${dir}/${f}`);
+      for (const f of ['runner.mjs', 'canonical.mjs', 'react-hook.js', 'react-harness.js']) assert.ok((await stat(path.join(dir, f))).isFile(), `${dir}/${f}`);
     }
     for (const file of [CLI, MCP]) {
       assert.match((await readFile(file, 'utf8')).split('\n')[0]!, /^#!\/usr\/bin\/env node$/);
@@ -66,6 +66,21 @@ describe('built bundles', () => {
     assert.equal(m.accepted, true);
     node(CLI, ['report', '--comparison', m.id], repo);
     assert.match(node(CLI, ['check', path.join(wt.path, 'provit-report.json')], repo), /verdict improved/);
+  });
+
+  test('built CLI: a React spec runs from the bundle (esbuild and Chrome are loaded from the repo, not bundled)', async () => {
+    const react = await makeScratchRepo('react-list');
+    const spec = REACT_SPEC('render-count');
+    const baseline = JSON.parse(node(BUILT_CLI, ['baseline', '--spec', spec, '--runs', '3', '--json'], react));
+    assert.equal(baseline.metric, 'render-count');
+    assert.equal(baseline.median, 515);
+    const wt = JSON.parse(node(BUILT_CLI, ['worktree', '--baseline', baseline.id, '--json'], react));
+    await copyFile(path.join(FIXTURES, 'react-list.memo.jsx'), path.join(wt.path, REACT_FILE));
+    const m = JSON.parse(node(BUILT_CLI, ['measure', '--baseline', baseline.id, '--worktree', wt.path, '--json'], react));
+    assert.equal(m.accepted, true);
+    assert.match(node(BUILT_CLI, ['report', '--comparison', m.id], react), /Provit-Metric: render-count/);
+    assert.match(await readFile(path.join(wt.path, 'provit-report.md'), 'utf8'), /fewer renders/);
+    assert.match(node(BUILT_CLI, ['check', path.join(wt.path, 'provit-report.json')], react), /verdict improved/);
   });
 
   test('built MCP server: lists the five tools over stdio and measures a scratch repo', async () => {

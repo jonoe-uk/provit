@@ -42,7 +42,8 @@ export function compareSamples(
   if (kind === 'time' && b.median <= 0) throw new RangeError('baseline median must be above zero');
 
   const delta = a.median - b.median;
-  const changePct = b.median === 0 ? (delta === 0 ? 0 : Math.sign(delta) * Infinity) : delta / b.median;
+  // A count can start at zero; a percentage of zero is undefined (and not representable in the JSON report), so call it 100%.
+  const changePct = b.median === 0 ? Math.sign(delta) : delta / b.median;
   const pooledNoise = Math.max(b.noise, a.noise);
   const passMinGain = Math.abs(changePct) >= RULES.minGain;
   const passNoise = Math.abs(delta) > RULES.noiseMultiple * pooledNoise;

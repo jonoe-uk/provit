@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseSpec } from '../bench/spec.js';
-import { runOnce } from '../bench/index.js';
+import { runOnce, type ReactSpec } from '../bench/index.js';
 import { git, readFileAtRef, repoRoot, resolveCommit, withDetachedWorktree } from '../git/index.js';
 
 export interface Candidate {
@@ -16,6 +16,8 @@ export interface Candidate {
   selfMs: number;
   /** Share of all non-idle sampled time. */
   selfPct: number;
+  /** React scans only: how many times the component rendered in the measured part of the run. */
+  renders?: number;
 }
 
 export interface ScanResult {
@@ -39,7 +41,8 @@ export async function findSpecs(repoPath: string, ref = 'main'): Promise<string[
   const repo = await repoRoot(repoPath);
   const commit = await resolveCommit(repo, ref);
   const out = await git(repo, ['ls-tree', '-r', '--name-only', '--end-of-options', commit]);
-  return out.split('\n').filter((f) => /(^|\/)provit\.bench\.json$/.test(f));
+  // provit.bench.json, or provit.<name>.bench.json: a React app carries one spec per metric.
+  return out.split('\n').filter((f) => /(^|\/)provit(\.[\w-]+)?\.bench\.json$/.test(f));
 }
 
 /**
@@ -104,6 +107,7 @@ export async function scan(opts: ScanOptions): Promise<ScanResult> {
   const profileDir = await mkdtemp(path.join(os.tmpdir(), 'provit-prof-'));
   try {
     const ranked = await withDetachedWorktree(repo, baseCommit, async (dir) => {
+      if (spec.kind === 'react') return scanReact(dir, spec, opts.top ?? 5);
       await runOnce(dir, spec, {
         execArgv: ['--cpu-prof', '--cpu-prof-interval=100', `--cpu-prof-dir=${profileDir}`],
         waitForExit: true,
@@ -126,4 +130,46 @@ export async function resolveSpec(repo: string, base: string, given?: string): P
   if (specs.length === 0) throw new Error(`no provit.bench.json on ${base}; pass the spec path`);
   if (specs.length > 1) throw new Error(`several benchmark specs on ${base}; pass the spec path:\n  ${specs.join('\n  ')}`);
   return specs[0]!;
+}
+
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** Where in the bundled repository files a component is defined: by name, first match. Library components are not in `files`. */
+async function locateComponent(dir: string, files: string[], name: string): Promise<{ file: string; line: number } | undefined> {
+  const pattern = new RegExp(`\\b(?:function|class|const|let|var)\\s+${escapeRegExp(name)}\\b`);
+  for (const file of files) {
+    const text = await readFile(path.join(dir, file), 'utf8').catch(() => '');
+    const index = text.split('\n').findIndex((line) => pattern.test(line));
+    if (index !== -1) return { file: file.split(path.sep).join('/'), line: index + 1 };
+  }
+  return undefined;
+}
+
+/**
+ * Ranks the components of a React app by their own render time over the measured part of one run,
+ * from the Profiler, with how often each rendered as evidence. Components that are not defined in
+ * the repository (libraries) are left out, as node_modules is for a Node scan.
+ */
+async function scanReact(dir: string, spec: ReactSpec, top: number): Promise<{ totalMs: number; candidates: Candidate[] }> {
+  const run = await runOnce(dir, spec);
+  const components = run.react?.components ?? {};
+  const found: { name: string; file: string; line: number; selfMs: number; renders: number }[] = [];
+  for (const [name, stat] of Object.entries(components)) {
+    const where = await locateComponent(dir, run.react?.sourceFiles ?? [], name);
+    if (where) found.push({ name, ...where, selfMs: stat.selfMs, renders: stat.renders });
+  }
+  const totalMs = found.reduce((sum, c) => sum + c.selfMs, 0);
+  const candidates = found
+    .sort((a, b) => b.selfMs - a.selfMs || b.renders - a.renders)
+    .slice(0, top)
+    .map((c, i) => ({
+      rank: i + 1,
+      function: c.name,
+      file: c.file,
+      line: c.line,
+      selfMs: c.selfMs,
+      selfPct: totalMs === 0 ? 0 : (c.selfMs / totalMs) * 100,
+      renders: c.renders,
+    }));
+  return { totalMs, candidates };
 }

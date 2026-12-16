@@ -6,24 +6,31 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BUILD_MODE } from '../env.js';
-import { assertRuns, type BenchSpec } from './spec.js';
+import { BenchError, NonDeterministicError } from './errors.js';
+import { assertRuns, outputCount, type BenchSpec } from './spec.js';
+import { metricKind, type Metric } from '../metrics.js';
+import type { ComponentStat } from './react.js';
 
-export { parseSpec, BenchSpecSchema, assertInside, assertRuns, type BenchSpec } from './spec.js';
+export { parseSpec, BenchSpecSchema, assertInside, assertRuns, isReactSpec, outputCount, type BenchSpec, type NodeSpec, type ReactSpec } from './spec.js';
+export { BenchError, NonDeterministicError };
+export type { ComponentStat };
 
 const RUNNER = fileURLToPath(new URL('./runner.mjs', import.meta.url));
 
-export class BenchError extends Error {}
-export class NonDeterministicError extends BenchError {}
-
 export interface RunOnce {
-  /** Import time plus the timed pass, measured by the parent's clock from the runner's phase markers. */
-  ms: number;
+  /**
+   * The metric's value for this run: milliseconds (Node: import time plus the timed pass, measured by the
+   * parent's clock from the runner's phase markers; React: see ReactSpec) or an exact count.
+   */
+  value: number;
   digests: string[];
   previews: string[];
+  /** React runs only: what the scan ranks, and the browser that measured. */
+  react?: { browser: string; components: Record<string, ComponentStat>; sourceFiles: string[] };
 }
 
 export interface BenchResult {
-  /** One sample per run, in ms. */
+  /** One sample per run: ms, or a count for count metrics. */
   samples: number[];
   digests: string[];
   previews: string[];
@@ -53,7 +60,25 @@ export interface RunOnceOptions {
  * parent timestamps each marker as it arrives, so code in the child can neither shorten a phase nor
  * forge a marker, and junk it writes to the pipe is ignored.
  */
-export function runOnce(root: string, spec: BenchSpec, extra: RunOnceOptions = {}): Promise<RunOnce> {
+export async function runOnce(root: string, spec: BenchSpec, extra: RunOnceOptions = {}): Promise<RunOnce> {
+  if (spec.kind === 'react') {
+    // Loaded on demand: esbuild and playwright-core are only needed for React specs.
+    const { runReactOnce } = await import('./react.js');
+    const run = await runReactOnce(root, spec);
+    return { value: run.value, digests: run.digests, previews: run.previews, react: { browser: run.browser, components: run.components, sourceFiles: run.sourceFiles } };
+  }
+  return runNodeOnce(root, spec, extra);
+}
+
+/** The browser a React spec will be measured in, for the environment record. Undefined for Node specs. */
+export async function probeBrowser(spec: BenchSpec): Promise<string | undefined> {
+  if (spec.kind !== 'react') return undefined;
+  const { browserVersion } = await import('./react.js');
+  return browserVersion();
+}
+
+/** The Node benchmark: one fresh process, the parent's clock. */
+function runNodeOnce(root: string, spec: Extract<BenchSpec, { kind: 'node' }>, extra: RunOnceOptions): Promise<RunOnce> {
   return new Promise((resolve, reject) => {
     // NODE_OPTIONS, NODE_PATH, NODE_COMPILE_CACHE and friends silently change how the measured
     // process runs and are not part of the environment check, so no NODE_* variable reaches the child.
@@ -104,7 +129,7 @@ export function runOnce(root: string, spec: BenchSpec, extra: RunOnceOptions = {
         Array.isArray(r.previews) && r.previews.length === spec.inputs.length && r.previews.every((d) => typeof d === 'string');
       if (!plausible) return reject(new BenchError('benchmark runner returned a malformed result'));
       const ms = Number(t.imported! - t.start! + (t['timed-end']! - t.timed!)) / 1e6;
-      resolve({ ms, digests: r.digests, previews: r.previews });
+      resolve({ value: ms, digests: r.digests, previews: r.previews });
     };
 
     const tampered = (what: string) =>
@@ -185,7 +210,17 @@ class Collector {
   readonly samples: number[] = [];
   private reference: RunOnce | undefined;
 
+  constructor(private readonly metric: Metric) {}
+
   add(result: RunOnce): void {
+    // An exact count has no noise to hide behind: a count that differs between runs of the same code
+    // would let any change look like a drop, so it must repeat exactly.
+    if (metricKind(this.metric) === 'count' && this.samples.length > 0 && result.value !== this.samples[0]) {
+      throw new NonDeterministicError(
+        `the ${this.metric} changed between runs of the same code (${this.samples[0]} then ${result.value}); ` +
+          'an exact count must repeat for any change in it to mean something',
+      );
+    }
     if (!this.reference) {
       this.reference = result;
     } else if (result.digests.join() !== this.reference.digests.join()) {
@@ -195,7 +230,7 @@ class Collector {
           'the target must be deterministic for the differential check to mean anything',
       );
     }
-    this.samples.push(result.ms);
+    this.samples.push(result.value);
   }
 
   result(): BenchResult {
@@ -205,7 +240,7 @@ class Collector {
 
 export interface RunOptions {
   runs?: number;
-  onRun?: (info: { run: number; of: number; ms: number }) => void;
+  onRun?: (info: { run: number; of: number; value: number; metric: Metric }) => void;
 }
 
 /**
@@ -214,18 +249,18 @@ export interface RunOptions {
  */
 export async function runBenchmark(root: string, spec: BenchSpec, opts: RunOptions = {}): Promise<BenchResult> {
   const runs = assertRuns(opts.runs ?? spec.runs);
-  const collector = new Collector();
+  const collector = new Collector(spec.metric);
   for (let run = 1; run <= runs; run++) {
     const result = await runOnce(root, spec);
     collector.add(result);
-    opts.onRun?.({ run, of: runs, ms: result.ms });
+    opts.onRun?.({ run, of: runs, value: result.value, metric: spec.metric });
   }
   return collector.result();
 }
 
 export interface InterleavedOptions {
   runs?: number;
-  onRun?: (info: { side: 'base' | 'fix'; run: number; of: number; ms: number }) => void;
+  onRun?: (info: { side: 'base' | 'fix'; run: number; of: number; value: number; metric: Metric }) => void;
   /**
    * Called after every single run, before the next one starts. Throw to abort. Used to check that a
    * run did not change either checkout: with runs interleaved, the fix's code executes right next to
@@ -246,14 +281,14 @@ export async function runInterleaved(
   opts: InterleavedOptions = {},
 ): Promise<{ base: BenchResult; fix: BenchResult }> {
   const runs = assertRuns(opts.runs ?? spec.runs);
-  const collectors = { base: new Collector(), fix: new Collector() };
+  const collectors = { base: new Collector(spec.metric), fix: new Collector(spec.metric) };
   const roots = { base: baseRoot, fix: fixRoot };
   for (let run = 1; run <= runs; run++) {
     const order: ('base' | 'fix')[] = run % 2 === 1 ? ['base', 'fix'] : ['fix', 'base'];
     for (const side of order) {
       const result = await runOnce(roots[side], spec);
       collectors[side].add(result);
-      opts.onRun?.({ side, run, of: runs, ms: result.ms });
+      opts.onRun?.({ side, run, of: runs, value: result.value, metric: spec.metric });
       await opts.afterRun?.({ side });
     }
   }
