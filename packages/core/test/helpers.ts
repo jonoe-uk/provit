@@ -15,7 +15,7 @@ export const FIB_FILE = 'examples/node-fib/src/fib.js';
  * A React example needs its dependencies: the repository's node_modules is linked in at the root
  * (git-excluded), which is also how a real checkout's worktrees find theirs by walking up.
  */
-export async function makeScratchRepo(example = 'node-fib'): Promise<string> {
+export async function makeScratchRepo(example = 'node-fib', nodeModules?: string): Promise<string> {
   const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'provit-scratch-')));
   await cp(path.join(REPO_ROOT, 'examples', example), path.join(dir, 'examples', example), { recursive: true });
   const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, stdio: 'pipe' });
@@ -24,13 +24,16 @@ export async function makeScratchRepo(example = 'node-fib'): Promise<string> {
   git('config', 'user.email', 'test@provit.invalid');
   git('add', '-A');
   git('commit', '-q', '-m', 'Initial commit');
-  if (example.startsWith('react')) await linkNodeModules(dir);
+  if (example.startsWith('react')) await linkNodeModules(dir, nodeModules);
   return dir;
 }
 
-/** Makes the repository's node_modules resolvable from `dir`, without it showing up in git status. */
-export async function linkNodeModules(dir: string): Promise<void> {
-  await symlink(path.join(REPO_ROOT, 'node_modules'), path.join(dir, 'node_modules'));
+/** A node_modules with React 18 in it: the dependencies of a workspace that exists only for this. */
+export const REACT_18_MODULES = path.join(REPO_ROOT, 'packages/test-react-18/node_modules');
+
+/** Makes the repository's node_modules (or another one) resolvable from `dir`, without it showing up in git status. */
+export async function linkNodeModules(dir: string, nodeModules = path.join(REPO_ROOT, 'node_modules')): Promise<void> {
+  await symlink(nodeModules, path.join(dir, 'node_modules'));
   await appendFile(path.join(dir, '.git/info/exclude'), '/node_modules\n');
 }
 
