@@ -1,0 +1,20 @@
+{
+  "name": "@jonoe/provit",
+  "version": "0.0.0",
+  "private": true,
+  "description": "PROVIT CLI: prove every change. `npm run build` bundles it into dist/; published on Day 6.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/cli.ts"
+  },
+  "dependencies": {
+    "@jonoe/provit-core": "0.0.0"
+  },
+  "bin": {
+    "provit": "./dist/provit.mjs"
+  },
+  "files": [
+    "dist"
+  ]
+}

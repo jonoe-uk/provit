@@ -1,0 +1,22 @@
+{
+  "name": "@jonoe/provit-mcp",
+  "version": "0.0.0",
+  "private": true,
+  "description": "PROVIT MCP server (stdio): five tools to scan, baseline, isolate, measure and report a performance fix.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "dependencies": {
+    "@jonoe/provit-core": "0.0.0",
+    "@modelcontextprotocol/server": "^2.4.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "^2.5.0"
+  },
+  "bin": {
+    "provit-mcp": "./dist/provit-mcp.mjs"
+  },
+  "files": [
+    "dist"
+  ]
+}

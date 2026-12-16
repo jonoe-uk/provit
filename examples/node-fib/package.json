@@ -1,0 +1,5 @@
+{
+  "name": "provit-example-node-fib",
+  "private": true,
+  "type": "module"
+}
