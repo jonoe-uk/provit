@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import path from 'node:path';
 import type { Plugin } from 'esbuild';
 import { BenchError } from './errors.js';
 
@@ -18,22 +19,15 @@ import { BenchError } from './errors.js';
  * moves them stops the run with an error instead of giving a wrong number.
  */
 
-/** React sets PerformedWork in each of these, once the component has rendered and did not bail out. */
-const COMPONENT_UPDATERS = ['updateForwardRef', 'updateFunctionComponent', 'replayFunctionComponent', 'updateClassComponent'];
-/** These set it too, but for wrappers (memo, a context consumer) that are not components of their own. */
-const UNCOUNTED = ['updateMemoComponent', 'beginWork'];
-const RENDER_PHASE = ['renderRootSync', 'renderRootConcurrent'];
-const PERFORMED_WORK = /\(?\bworkInProgress\.flags \|= 1\b(?!\d)\)?/g;
-
 export interface InstrumentNames {
   /** Called once for each component render. */
   marker: string;
   /** The functions the render phase runs in. */
-  renderPhase: string[];
+  renderPhase: [sync: string, concurrent: string];
 }
 
 export function instrumentNames(nonce: string): InstrumentNames {
-  return { marker: `provitRendered_${nonce}`, renderPhase: RENDER_PHASE.map((name) => `${name}_${nonce}`) };
+  return { marker: `provitRendered_${nonce}`, renderPhase: [`provitRenderSync_${nonce}`, `provitRenderConcurrent_${nonce}`] };
 }
 
 const unsupported = (what: string) =>
@@ -42,40 +36,130 @@ const unsupported = (what: string) =>
       'PROVIT reads React internals and stops rather than report a wrong number; use a React version PROVIT supports.',
   );
 
-/** The renderer's source with the marker calls and names in place. Throws if React is not laid out as expected. */
-export function instrumentReact(source: string, nonce: string): string {
-  const { marker } = instrumentNames(nonce);
-  let text = source;
-  // A mark anywhere else is a kind of component this does not know, whose renders would go uncounted.
-  for (const mark of source.matchAll(PERFORMED_WORK)) {
-    const owner = [...source.slice(0, mark.index).matchAll(/\nfunction ([\w$]+)\(/g)].at(-1)?.[1] ?? 'the top level';
-    if (!COMPONENT_UPDATERS.includes(owner) && !UNCOUNTED.includes(owner)) throw unsupported(`unexpected PerformedWork mark in ${owner}`);
-  }
-  for (const name of COMPONENT_UPDATERS) {
-    const start = text.indexOf(`\nfunction ${name}(`);
-    const end = start === -1 ? -1 : text.indexOf('\n}\n', start);
-    if (end === -1 || text.indexOf(`\nfunction ${name}(`, start + 1) !== -1) throw unsupported(`expected one function ${name}`);
-    const body = text.slice(start, end);
-    const marks = body.match(PERFORMED_WORK) ?? [];
-    if (marks.length !== 1) throw unsupported(`expected one PerformedWork mark in ${name}, found ${marks.length}`);
-    text = text.slice(0, start) + body.replace(PERFORMED_WORK, `${marker}(workInProgress.flags |= 1)`) + text.slice(end);
-  }
-  for (const name of RENDER_PHASE) {
-    if (text.split(`\nfunction ${name}(`).length !== 2) throw unsupported(`expected one function ${name}`);
-    text = text.replace(new RegExp(`\\b${name}\\b`, 'g'), `${name}_${nonce}`);
-  }
-  return `${text}\nfunction ${marker}() {}\n`;
+/** Gives a function of React's a new name, at its definition and wherever it is called. Any other use is unexpected. */
+function rename(text: string, from: string, to: string): string {
+  const name = from.replaceAll('$', '\\$');
+  const uses = text.match(new RegExp(`(?<![\\w$])${name}(?![\\w$])`, 'g'))?.length ?? 0;
+  const calls = new RegExp(`(?<![\\w$.])${name}(?=\\()`, 'g');
+  if (uses < 2 || text.match(calls)?.length !== uses) throw unsupported(`unexpected use of ${from}`);
+  return text.replace(calls, () => to);
 }
 
-/** Instruments the profiling renderer as esbuild loads it. `loaded` lists the files it was applied to. */
-export function instrumentPlugin(nonce: string, loaded: string[]): Plugin {
+/** React 19's production code is readable: its functions are found by name. */
+const REACT_19 = {
+  performedWork: /\bworkInProgress\.flags \|= 1\b/g,
+  /** React sets PerformedWork in each of these, once the component has rendered and did not bail out. */
+  counted: ['updateForwardRef', 'updateFunctionComponent', 'replayFunctionComponent', 'updateClassComponent'],
+  /** These set it too, but for wrappers (memo, a context consumer) that are not components of their own. */
+  uncounted: ['updateMemoComponent', 'beginWork'],
+  renderPhase: ['renderRootSync', 'renderRootConcurrent'],
+};
+
+function instrument19(source: string, { marker, renderPhase }: InstrumentNames): string {
+  const found: string[] = [];
+  let text = source.replace(REACT_19.performedWork, (mark, index: number) => {
+    const owner = [...source.slice(0, index).matchAll(/\nfunction ([\w$]+)\(/g)].at(-1)?.[1] ?? 'the top level';
+    if (REACT_19.uncounted.includes(owner)) return mark;
+    // A mark anywhere else is a kind of component this does not know, whose renders would go uncounted.
+    if (!REACT_19.counted.includes(owner)) throw unsupported(`unexpected PerformedWork mark in ${owner}`);
+    found.push(owner);
+    return `${marker}(${mark})`;
+  });
+  for (const name of REACT_19.counted) {
+    const marks = found.filter((owner) => owner === name).length;
+    if (marks !== 1) throw unsupported(`expected one PerformedWork mark in ${name}, found ${marks}`);
+  }
+  REACT_19.renderPhase.forEach((name, i) => {
+    if (text.split(`\nfunction ${name}(`).length !== 2) throw unsupported(`expected one function ${name}`);
+    text = rename(text, name, renderPhase[i]!);
+  });
+  return text;
+}
+
+const FIRST_RENDER = 'first render of a function component';
+
+/**
+ * React 18's production code is minified, and its names differ from release to release, so its places
+ * are found by the code around them. Each pattern is matched against the text that leads up to a mark.
+ */
+const REACT_18 = {
+  performedWork: /\b[\w$]+\.flags\|=1(?![\w.])/g,
+  counted: {
+    forwardRef: /function [\w$]+\(a,b,c,d,e\)\{c=c\.render;[^{}]*$/,
+    'function component': /function [\w$]+\(a,b,c,d,e\)\{var f=[\w$]+\(c\)\?[\w$]+:[\w$]+\.current;[^{}]*$/,
+    [FIRST_RENDER]: /case 2:var d=b\.type;[^{}]*;e=[\w$]+\(null,b,d,a,e,c\);var f=[\w$]+\(\);[\w$]+\(\);$/,
+    'class component': /h=d\.render\(\),[\w$]+\(\);$/,
+  },
+  uncounted: {
+    memo: /if\(c\(g,d\)&&a\.ref===b\.ref\)return [\w$]+\(a,b,e\)\}$/,
+    'context consumer': /[\w$]+\(b\),d=d\(e\),[\w$]+\(\),$/,
+  },
+  /** workLoopSync and workLoopConcurrent: all the work of the render phase happens beneath them. */
+  renderPhase: [
+    /function ([\w$]+)\(\)\{for\(;null!==([\w$]+);\)([\w$]+)\(\2\)\}/g,
+    /function ([\w$]+)\(\)\{for\(;null!==([\w$]+)&&![\w$]+\(\);\)([\w$]+)\(\2\)\}/g,
+  ],
+};
+
+function instrument18(source: string, { marker, renderPhase }: InstrumentNames): string {
+  const kinds = { ...REACT_18.counted, ...REACT_18.uncounted };
+  const found: string[] = [];
+  let text = source.replace(REACT_18.performedWork, (mark, index: number) => {
+    // The minifier breaks lines at arbitrary places.
+    const before = source.slice(Math.max(0, index - 2000), index).replaceAll('\n', '');
+    const matches = Object.entries(kinds).filter(([, pattern]) => pattern.test(before)).map(([kind]) => kind);
+    if (matches.length !== 1) throw unsupported(`unexpected PerformedWork mark after "${before.slice(-60)}"`);
+    found.push(matches[0]!);
+    if (matches[0] === FIRST_RENDER) {
+      // `e` is what the component returned. An object with a render method is an old-style factory component,
+      // which React goes on to render as a class: that has its own mark, so it is not counted here as well.
+      return `("object"===typeof e&&null!==e&&"function"===typeof e.render&&void 0===e.$$typeof?${mark}:${marker}(${mark}))`;
+    }
+    return matches[0]! in REACT_18.counted ? `${marker}(${mark})` : mark;
+  });
+  for (const kind of Object.keys(kinds)) {
+    const marks = found.filter((k) => k === kind).length;
+    if (marks !== 1) throw unsupported(`expected one PerformedWork mark for a ${kind}, found ${marks}`);
+  }
+  const loops = REACT_18.renderPhase.map((pattern) => [...text.matchAll(pattern)]);
+  // Both loops must run the same function on the same variable, or they are not React's two work loops.
+  const [sync, concurrent] = loops.map((m) => (m.length === 1 ? m[0] : undefined));
+  if (!sync || !concurrent || sync[2] !== concurrent[2] || sync[3] !== concurrent[3]) throw unsupported('expected one pair of work loops');
+  text = rename(text, sync[1]!, renderPhase[0]);
+  return rename(text, concurrent[1]!, renderPhase[1]);
+}
+
+/** The renderer's source with the marker calls and names in place. Throws if React is not laid out as expected. */
+export function instrumentReact(source: string, nonce: string, major = 19): string {
+  const names = instrumentNames(nonce);
+  const text = major === 18 ? instrument18(source, names) : instrument19(source, names);
+  return `${text}\nfunction ${names.marker}() {}\n`;
+}
+
+/** React's profiling renderer: react-dom.profiling.min.js in React 18, react-dom-profiling.profiling.js from 19. */
+const PROFILING_RENDERER = /[\\/]react-dom(?:\.profiling\.min|-profiling\.profiling)\.js$/;
+/** In React 18 `react-dom` itself is a whole renderer. (In 19 it is a small file with another name.) */
+const REACT_18_MAIN = /[\\/]react-dom[\\/]cjs[\\/]react-dom\.production\.min\.js$/;
+
+/**
+ * Prepares React's renderer as esbuild loads it. `loaded` lists the profiling renderers in the bundle.
+ * Latency needs nothing from inside React, so for that the renderer is left as it is.
+ */
+export function instrumentPlugin(nonce: string, loaded: string[], instrument: boolean): Plugin {
   return {
     name: 'provit-instrument-react',
     setup(build) {
-      build.onLoad({ filter: /[\\/]react-dom-profiling\.profiling\.js$/ }, async (args) => {
+      // An app that imports createPortal or flushSync from react-dom must get the renderer that is being measured.
+      build.onLoad({ filter: REACT_18_MAIN }, () => ({ contents: "module.exports = require('./react-dom.profiling.min.js');", loader: 'js' }));
+      build.onLoad({ filter: PROFILING_RENDERER }, async (args) => {
         loaded.push(args.path);
         try {
-          return { contents: instrumentReact(await readFile(args.path, 'utf8'), nonce), loader: 'js' };
+          const manifest = await readFile(path.join(path.dirname(args.path), '../package.json'), 'utf8');
+          const { version } = JSON.parse(manifest) as { version: string };
+          const major = Number.parseInt(version, 10);
+          if (!(major >= 18)) throw new BenchError(`PROVIT needs React 18 or newer, this repository has react-dom ${version}`);
+          const source = await readFile(args.path, 'utf8');
+          return { contents: instrument ? instrumentReact(source, nonce, major) : source, loader: 'js' };
         } catch (err) {
           return { errors: [{ text: (err as Error).message }] };
         }

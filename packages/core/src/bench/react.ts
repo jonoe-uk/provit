@@ -71,7 +71,7 @@ async function bundle(root: string, spec: ReactSpec): Promise<Bundle> {
       minify: false, // component names are the scan's evidence
       legalComments: 'none',
       logLevel: 'silent',
-      plugins: [instrumentPlugin(nonce, renderers)],
+      plugins: [instrumentPlugin(nonce, renderers, spec.metric !== 'interaction-latency')],
     });
   } catch (err) {
     const e = err as { errors?: { text: string; location?: { file: string; line: number } }[]; message: string };
@@ -80,9 +80,14 @@ async function bundle(root: string, spec: ReactSpec): Promise<Bundle> {
   }
   const inputs = Object.keys(result.metafile.inputs);
   // A second renderer would do its work where the counts and the profile do not look.
-  const others = inputs.filter((f) => /(^|\/)react-dom-(client|profiling)\.[\w.]+\.js$/.test(f) && !f.endsWith('/react-dom-profiling.profiling.js'));
+  const others = inputs.filter(
+    (f) =>
+      /(^|\/)react-dom(-client\.[\w.]+|(-profiling)?\.development|\/umd\/[\w.-]+)\.js$/.test(f) ||
+      // React 18's main file: fine in its own package, where it is pointed at the profiling renderer, and a second renderer anywhere else.
+      (/(^|\/)react-dom\.production\.min\.js$/.test(f) && !/(^|\/)react-dom\/cjs\/[^/]+$/.test(f)),
+  );
   if (renderers.length === 0) {
-    throw new BenchError('cannot measure renders with this version of react-dom: its profiling build was not found. PROVIT needs React 19 or newer');
+    throw new BenchError('cannot measure renders with this version of react-dom: its profiling build was not found. PROVIT needs React 18 or newer');
   }
   if (renderers.length !== 1 || others.length > 0) {
     throw new BenchError(`expected exactly one copy of the React renderer in the bundle, found ${[...renderers, ...others].join(', ')}`);

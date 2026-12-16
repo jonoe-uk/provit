@@ -9,19 +9,19 @@ import { bundlingChanges } from '../src/bench/react-config.js';
 import { instrumentNames, instrumentReact, renderTimeFromProfile, type CpuProfile } from '../src/bench/react-instrument.js';
 import { createBaseline, createFixWorktree, measureFix, MeasureRefused, parseSpec } from '../src/index.js';
 import { git } from '../src/git/index.js';
-import { REACT_FILE, REACT_SPEC, REPO_ROOT, makeScratchRepo } from './helpers.js';
+import { REACT_18_MODULES, REACT_FILE, REACT_SPEC, REPO_ROOT, makeScratchRepo } from './helpers.js';
 
 type ReactMetric = ReactSpec['metric'];
 const exampleSpec = async (metric: ReactMetric) => parseSpec(await readFile(path.join(REPO_ROOT, REACT_SPEC(metric)), 'utf8')) as ReactSpec;
 const clickSpec = (metric: ReactMetric) =>
   parseSpec(JSON.stringify({ kind: 'react', name: 'click', metric, component: { module: REACT_FILE }, interactions: [{ type: 'click', selector: 'button' }] })) as ReactSpec;
 
-describe('a fix cannot fake its React numbers', { concurrency: false }, () => {
+for (const [react, nodeModules] of [['React 19', undefined], ['React 18', REACT_18_MODULES]] as const) describe(`a fix cannot fake its ${react} numbers`, { concurrency: false }, () => {
   let repo: string;
   let original: string;
   const write = (code: string) => writeFile(path.join(repo, REACT_FILE), code);
   before(async () => {
-    repo = await makeScratchRepo('react-list');
+    repo = await makeScratchRepo('react-list', nodeModules);
     original = await readFile(path.join(repo, REACT_FILE), 'utf8');
   });
 
@@ -81,6 +81,7 @@ describe('a fix cannot fake its React numbers', { concurrency: false }, () => {
 
   test('every kind of component is counted once per render, as the independent walk of the fibres counts them', async () => {
     await write(`import { Component, createContext, forwardRef, memo, useState } from 'react';
+      import { createPortal } from 'react-dom';
       const Ctx = createContext(0);
       class Klass extends Component { render() { return <i>{this.props.n}</i>; } }
       class Pure extends Component { shouldComponentUpdate() { return false; } render() { return <i>still</i>; } }
@@ -88,16 +89,17 @@ describe('a fix cannot fake its React numbers', { concurrency: false }, () => {
       const Changed = memo(function Changed({ n }) { return <u>{n}</u>; });
       const Same = memo(function Same() { return <u>same</u>; });
       const Compared = memo(function Compared({ n }) { return <u>{n}</u>; }, (a, b) => a.n === b.n);
+      const Late = () => createPortal(<i>late</i>, document.body);
       export default function App() {
         const [n, setN] = useState(0);
         return <Ctx.Provider value={n}><button onClick={() => setN(n + 1)}>{n}</button>
-          <Klass n={n} /><Pure n={n} /><Ref n={n} /><Changed n={n} /><Same /><Compared n={n} />
+          <Klass n={n} /><Pure n={n} /><Ref n={n} /><Changed n={n} /><Same /><Compared n={n} />{n > 0 && <Late />}
           <Ctx.Consumer>{(v) => <s>{v}</s>}</Ctx.Consumer></Ctx.Provider>;
       }`);
     const run = await runOnce(repo, clickSpec('render-count'));
     const walked = Object.values(run.react!.components).reduce((sum, c) => sum + c.renders, 0);
-    assert.equal(run.value, 5, 'App, Klass, Ref, Changed and Compared');
-    assert.equal(walked, 5);
+    assert.equal(run.value, 6, 'App, Klass, Ref, Changed, Compared and, for the first time, Late');
+    assert.equal(walked, 6);
   });
 
   test('the mount is counted with includeMount', async () => {
@@ -106,8 +108,22 @@ describe('a fix cannot fake its React numbers', { concurrency: false }, () => {
     assert.equal((await runOnce(repo, spec)).value, 3);
   });
 
+  if (nodeModules) test('React 18: a copy of the renderer kept elsewhere is refused', async () => {
+    const vendor = path.join(repo, 'examples/react-list/src/vendor/react-dom.production.min.js');
+    await mkdir(path.dirname(vendor), { recursive: true });
+    await writeFile(vendor, await readFile(path.join(nodeModules, 'react-dom/cjs/react-dom.production.min.js')));
+    await write(`import './vendor/react-dom.production.min.js';\n${original}`);
+    await assert.rejects(runOnce(repo, await exampleSpec('render-count')), /exactly one copy of the React renderer.*vendor/);
+  });
+
+  if (nodeModules) test('React 18: an old-style factory component is counted once', async () => {
+    await write('function F() { return { render() { return <i>f</i>; } }; } export default function App() { return <F />; }');
+    const spec = parseSpec(JSON.stringify({ kind: 'react', name: 'mount', metric: 'render-count', component: { module: REACT_FILE }, includeMount: true }));
+    assert.equal((await runOnce(repo, spec)).value, 2);
+  });
+
   test('a second copy of the React renderer is refused', async () => {
-    const copy = path.join(REPO_ROOT, 'node_modules/react-dom/cjs/react-dom-client.production.js');
+    const copy = path.join(nodeModules ?? path.join(REPO_ROOT, 'node_modules'), nodeModules ? 'react-dom/umd/react-dom.production.min.js' : 'react-dom/cjs/react-dom-client.production.js');
     await write(`import ${JSON.stringify(copy)};\n${original}`);
     await assert.rejects(runOnce(repo, await exampleSpec('render-count')), /exactly one copy of the React renderer/);
   });
@@ -129,6 +145,16 @@ describe('a fix that renders elsewhere', { concurrency: false }, () => {
 });
 
 describe('React internals', () => {
+  test('React 18 is recognised by the shape of its minified code, and refused when that changes', async () => {
+    const source = await readFile(path.join(REACT_18_MODULES, 'react-dom/cjs/react-dom.profiling.min.js'), 'utf8');
+    const ok = instrumentReact(source, 'ab', 18);
+    assert.equal(ok.match(/provitRendered_ab\([\w$]+\.flags\|=1\)/g)?.length, 4);
+    assert.throws(() => instrumentReact(source.replace('h=d.render()', 'h=d.draw()'), 'ab', 18), /unexpected PerformedWork mark/);
+    assert.throws(() => instrumentReact(`${source}\nfunction zz(b){b.flags|=1;}`, 'ab', 18), /unexpected PerformedWork mark/);
+    assert.throws(() => instrumentReact(source.replace(/(function [\w$]+\(\)\{for\(;null!==[\w$]+)&&!/, '$1&&'), 'ab', 18), /one pair of work loops/);
+    assert.throws(() => instrumentReact(source, 'ab', 19), /this version of react-dom/);
+  });
+
   const load = () => readFile(path.join(REPO_ROOT, 'node_modules/react-dom/cjs/react-dom-profiling.profiling.js'), 'utf8');
 
   test('a React whose internals moved is refused, not measured wrongly', async () => {
