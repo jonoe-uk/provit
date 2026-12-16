@@ -1,6 +1,7 @@
 // Runs in the page BEFORE React loads. React announces every commit to a global DevTools hook;
-// this one counts which components actually re-rendered (not just how many commits there were),
-// the way the React DevTools profiler does. Plain JS: it is bundled into the page, not run in Node.
+// this one records which components re-rendered, the way the React DevTools profiler does, as the
+// evidence `scan` ranks. The metrics themselves do NOT come from here: code in the page could patch
+// this, so they are read from V8 (react-instrument.ts). Plain JS: bundled into the page, not run in Node.
 //
 // A fibre "performed work" in a commit when its PerformedWork flag is set. Subtrees React skipped keep
 // the same child pointer as the previous tree, so (like DevTools) the walk does not descend into them:
@@ -10,15 +11,14 @@ const PERFORMED_WORK = 1;
 // FunctionComponent, ClassComponent, ForwardRef, SimpleMemoComponent. Host elements and wrappers do not count.
 const COMPONENT_TAGS = new Set([0, 1, 11, 15]);
 
-export const stats = { commits: 0, renders: 0, renderTime: 0, components: {} };
-let commitSeq = 0;
-/** Counts every commit since the page loaded; reset() does not touch it, so settle() can watch it. */
-export const sequence = () => commitSeq;
+export const stats = { renders: 0, components: {} };
+// Tells the isolated world that decides when the page has settled (react.ts) about each commit.
+// Taken now, before the component loads and could replace them.
+const CommitEvent = Event;
+const announce = document.dispatchEvent.bind(document);
 
 export function reset() {
-  stats.commits = 0;
   stats.renders = 0;
-  stats.renderTime = 0;
   stats.components = {};
 }
 
@@ -57,17 +57,16 @@ function updateTree(next, prev) {
   }
 }
 
-globalThis.__REACT_DEVTOOLS_GLOBAL_HOOK__ = {
+globalThis.__REACT_DEVTOOLS_GLOBAL_HOOK__ = Object.freeze({
   supportsFiber: true,
   inject: () => 1,
   checkDCE() {},
   onCommitFiberUnmount() {},
   onPostCommitFiberRoot() {},
   onCommitFiberRoot(_rendererId, root) {
-    commitSeq++;
-    stats.commits++;
+    announce(new CommitEvent('provit-commit'));
     const current = root.current;
     if (!current.alternate) mountTree(current.child);
     else updateTree(current, current.alternate);
   },
-};
+});

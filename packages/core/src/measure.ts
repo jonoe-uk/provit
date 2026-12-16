@@ -3,6 +3,7 @@ import path from 'node:path';
 import { compareSamples, median } from './compare/index.js';
 import { captureEnvironment, environmentMismatches, loadWarning } from './env.js';
 import { probeBrowser, runInterleaved } from './bench/index.js';
+import { bundlingChanges } from './bench/react-config.js';
 import { formatMetric, metricKind, type Metric } from './metrics.js';
 import { checkEquivalence } from './equivalence.js';
 import { loadBaseline } from './baseline.js';
@@ -78,6 +79,15 @@ export async function measureFix(opts: MeasureOptions): Promise<ComparisonRecord
     );
   }
   if (diff.files.length === 0) throw new MeasureRefused('the worktree has no changes to measure');
+  if (baseline.spec.kind === 'react') {
+    const steering = await bundlingChanges(worktree, baseline.baseCommit);
+    if (steering.length > 0) {
+      throw new MeasureRefused(
+        `the fix changes how the component is bundled, so the two sides would not be built alike: ${steering.slice(0, 5).join(', ')}. ` +
+          'Make that change on the base branch first, then take a new baseline',
+      );
+    }
+  }
 
   // Node resolves bare imports by walking up from the importing file, so a node_modules planted in
   // PROVIT's own folders could slow one side only. None may exist, before or during the runs.
