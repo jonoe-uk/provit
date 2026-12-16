@@ -47,7 +47,12 @@ export function renderReport(c: ComparisonRecord, opts: { verifierNote?: string 
   push('');
 
   push('## Reproduce', '');
-  push(c.command ? `\`${c.command}\`` : '(command not recorded)', '');
+  if (c.baselineCommand || c.command) {
+    if (c.baselineCommand) push(`Baseline: \`${c.baselineCommand}\``, '');
+    if (c.command) push(`Measure: \`${c.command}\``, '');
+  } else {
+    push('(commands not recorded)', '');
+  }
   push(`Node ${c.env.node}, ${c.env.platform}/${c.env.arch}, ${c.env.cpuModel} x${c.env.cpuCount} (hardware ${c.env.hardware}), build mode ${c.env.buildMode}.`);
   push(`Baseline \`${c.baselineId}\`, comparison \`${c.id}\`, benchmark spec \`${c.specPath}\` read from the base commit.`, '');
   if (c.warnings.length > 0) {

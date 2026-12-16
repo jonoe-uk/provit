@@ -26,8 +26,15 @@ export interface BenchResult {
 
 type Reply = { nonce?: string } & ({ ok: true } & RunOnce | { ok: false; error: string });
 
+export interface RunOnceOptions {
+  /** Extra Node flags for the child, e.g. `--cpu-prof` for scan. Never used for timed benchmark runs. */
+  execArgv?: string[];
+  /** Wait for the child to exit on its own (so a profile gets written) instead of killing it on reply. */
+  waitForExit?: boolean;
+}
+
 /** One timed pass over the spec's inputs in a fresh Node process, with `root` as the checkout. */
-export function runOnce(root: string, spec: BenchSpec): Promise<RunOnce> {
+export function runOnce(root: string, spec: BenchSpec, extra: RunOnceOptions = {}): Promise<RunOnce> {
   return new Promise((resolve, reject) => {
     // NODE_OPTIONS, NODE_PATH, NODE_COMPILE_CACHE and friends silently change how the measured
     // process runs and are not part of the environment check, so no NODE_* variable reaches the child.
@@ -37,7 +44,7 @@ export function runOnce(root: string, spec: BenchSpec): Promise<RunOnce> {
       cwd: root,
       env: { ...cleanEnv, NODE_ENV: BUILD_MODE },
       // Replace the parent's execArgv so a loader such as tsx never leaks into the measured process.
-      execArgv: ['--expose-gc'],
+      execArgv: ['--expose-gc', ...(extra.execArgv ?? [])],
       stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
     });
 
@@ -47,15 +54,16 @@ export function runOnce(root: string, spec: BenchSpec): Promise<RunOnce> {
     });
 
     let settled = false;
+    let pendingSettle: (() => void) | undefined;
     const finish = (fn: () => void) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      child.kill('SIGKILL'); // never leave an orphan running through later runs
+      if (!extra.waitForExit) child.kill('SIGKILL'); // never leave an orphan running through later runs
       fn();
     };
 
-    const timer = setTimeout(() => {
+    let timer = setTimeout(() => {
       child.kill('SIGKILL');
       finish(() => reject(new BenchError(`benchmark run timed out after ${spec.timeoutMs} ms`)));
     }, spec.timeoutMs);
@@ -63,7 +71,7 @@ export function runOnce(root: string, spec: BenchSpec): Promise<RunOnce> {
     child.on('message', (reply: Reply) => {
       // Only the runner knows the nonce. A message from the measured code itself is ignored.
       if (reply?.nonce !== nonce) return;
-      finish(() => {
+      const settle = () => {
         if (!reply.ok) return reject(new BenchError(reply.error));
         const plausible =
           Number.isFinite(reply.ms) &&
@@ -74,10 +82,22 @@ export function runOnce(root: string, spec: BenchSpec): Promise<RunOnce> {
           reply.previews.length === spec.inputs.length;
         if (plausible) resolve({ ms: reply.ms, digests: reply.digests, previews: reply.previews });
         else reject(new BenchError('benchmark runner returned a malformed result'));
-      });
+      };
+      if (extra.waitForExit) {
+        // The run is done; only the exit (and the profile write) remains, so swap the run timeout for a short grace period.
+        pendingSettle = settle;
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+          child.kill('SIGKILL');
+          finish(() => reject(new BenchError('the profiled process did not exit after finishing')));
+        }, 15_000);
+      } else {
+        finish(settle);
+      }
     });
     child.once('error', (err) => finish(() => reject(err)));
     child.once('exit', (code, signal) => {
+      if (pendingSettle) return finish(pendingSettle);
       finish(() =>
         reject(new BenchError(`benchmark process exited (code ${code}, signal ${signal}) without a result\n${stderr}`)),
       );

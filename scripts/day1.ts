@@ -1,8 +1,8 @@
 // Day 1 demo: the whole loop on the node-fib example, in a scratch git repo so nothing here is touched.
 //   npm run day1
-import { copyFile, writeFile } from 'node:fs/promises';
+import { copyFile, readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { createBaseline, createFixWorktree, measureFix, renderReport, renderReportJson } from '../packages/core/src/index.js';
+import { createBaseline, createFixWorktree, measureFix, publishReport } from '../packages/core/src/index.js';
 import { FIB_FILE, FIB_SPEC, FIXTURES, makeScratchRepo } from '../packages/core/test/helpers.js';
 
 const command = 'npm run day1';
@@ -27,9 +27,9 @@ console.log('\n4. measure');
 const cmp = await measureFix({ repo, baselineId: baseline.id, worktree: wt.path, command, onRun: tick('after ') });
 
 console.log('\n5. report\n');
-const markdown = renderReport(cmp);
-await writeFile(path.join(wt.path, 'provit-report.md'), markdown);
-await writeFile(path.join(wt.path, 'provit-report.json'), renderReportJson(cmp));
-console.log(markdown);
-console.log(`\nreport files written to ${wt.path}`);
+const published = await publishReport({ repo, comparisonId: cmp.id });
+console.log(await readFile(published.markdownPath, 'utf8'));
+console.log(`committed ${published.commit.slice(0, 7)} on ${wt.branch} with trailers:`);
+for (const [k, v] of Object.entries(published.trailers)) console.log(`  ${k}: ${v}`);
+console.log(`\nworktree: ${wt.path}`);
 process.exitCode = cmp.accepted ? 0 : 1;

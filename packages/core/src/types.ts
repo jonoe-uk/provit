@@ -42,8 +42,12 @@ export interface ComparisonRecord {
   /** Improved, and outputs matched. The only state that earns a report and a PR. */
   accepted: boolean;
   diff: DiffSummary;
+  /** Fingerprint of the measured change; the report refuses to describe different code. */
+  diffHash: string;
   env: Environment;
   baselineEnv: Environment;
   warnings: string[];
+  /** The command that took the baseline, and the one that measured the fix. */
+  baselineCommand?: string;
   command?: string;
 }

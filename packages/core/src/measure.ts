@@ -1,14 +1,18 @@
-import { realpath } from 'node:fs/promises';
+import { lstat, realpath } from 'node:fs/promises';
+import path from 'node:path';
 import { runBenchmark } from './bench/index.js';
 import { compareSamples } from './compare/index.js';
 import { captureEnvironment, environmentMismatches, loadWarning } from './env.js';
 import { checkEquivalence } from './equivalence.js';
 import { loadBaseline } from './baseline.js';
-import { assertWorktreeOf, currentBranch, diffSummary, ignoredFiles, repoRoot, worktreeFingerprint } from './git/index.js';
+import { assertWorktreeOf, currentBranch, diffFingerprint, diffSummary, ignoredFiles, repoRoot, REPORT_FILES, worktreeFingerprint } from './git/index.js';
 import { newId, saveRecord } from './store.js';
 import type { ComparisonRecord } from './types.js';
 
 export class MeasureRefused extends Error {}
+
+// lstat, not access: a dangling symlink named like a report file must count as existing.
+const exists = (file: string) => lstat(file).then(() => true, () => false);
 
 const STALE_AFTER_MS = 30 * 60 * 1000;
 
@@ -46,8 +50,25 @@ export async function measureFix(opts: MeasureOptions): Promise<ComparisonRecord
     throw new MeasureRefused(`cannot compare with baseline ${baseline.id}: ${mismatches.join('; ')}`);
   }
 
+  // The report is evidence about the fix, so it is left out of the diff. That is only safe if the
+  // fix cannot hide data in those files and load it while being measured.
+  for (const file of REPORT_FILES) {
+    if (await exists(path.join(worktree, file))) {
+      throw new MeasureRefused(
+        `${file} already exists in the worktree; one fix per branch, so start a new worktree to measure again`,
+      );
+    }
+  }
+
   const diff = await diffSummary(worktree, baseline.baseCommit);
+  const diffHash = await diffFingerprint(worktree, baseline.baseCommit);
   const ignored = await ignoredFiles(worktree);
+  if (ignored.length > 0) {
+    // Git-ignored files are not in the diff or the fingerprint but still change what runs.
+    throw new MeasureRefused(
+      `the fix worktree contains git-ignored files that are not part of the diff: ${ignored.slice(0, 5).join(', ')}`,
+    );
+  }
   if (diff.files.length === 0) throw new MeasureRefused('the worktree has no changes to measure');
 
   const before = await worktreeFingerprint(worktree);
@@ -76,16 +97,15 @@ export async function measureFix(opts: MeasureOptions): Promise<ComparisonRecord
     equivalence,
     accepted: stats.verdict === 'improved' && equivalence.equivalent,
     diff,
+    diffHash,
     env,
     baselineEnv: baseline.env,
     warnings: [
       ...baseline.warnings,
       loadWarning(env),
       staleWarning(baseline.createdAt),
-      ignored.length > 0
-        ? `the fix worktree contains git-ignored files that are not in the diff: ${ignored.slice(0, 5).join(', ')}`
-        : undefined,
     ].filter((w): w is string => Boolean(w)),
+    baselineCommand: baseline.command,
     command: opts.command,
   };
   await saveRecord(repo, 'comparison', record);

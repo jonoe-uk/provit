@@ -103,13 +103,19 @@ describe('find -> fix -> measure -> report', { concurrency: false }, () => {
     }
   });
 
-  test('warns about git-ignored files in the fix worktree', async () => {
+  test('refuses git-ignored files in the fix worktree: they change what runs but are not in the diff', async () => {
     const wt = await createFixWorktree({ repo, baselineId });
     await copyFile(path.join(FIXTURES, 'fib.memoise.js'), path.join(wt.path, FIB_FILE));
     await writeFile(path.join(wt.path, '.gitignore'), 'stub.js\n');
     await writeFile(path.join(wt.path, 'stub.js'), '// not in the diff');
-    const cmp = await measureFix({ repo, baselineId, worktree: wt.path });
-    assert.ok(cmp.warnings.some((w) => /git-ignored files.*stub\.js/.test(w)), cmp.warnings.join('|'));
+    await assert.rejects(measureFix({ repo, baselineId, worktree: wt.path }), /git-ignored files.*stub\.js/);
+  });
+
+  test('refuses a worktree that already holds report files, so a fix cannot hide data in them', async () => {
+    const wt = await createFixWorktree({ repo, baselineId });
+    await copyFile(path.join(FIXTURES, 'fib.memoise.js'), path.join(wt.path, FIB_FILE));
+    await writeFile(path.join(wt.path, 'provit-report.json'), '{"lookup": [1, 2, 3]}');
+    await assert.rejects(measureFix({ repo, baselineId, worktree: wt.path }), /provit-report\.json already exists/);
   });
 
   test('refuses a base commit that only exists on a fix branch', async () => {
