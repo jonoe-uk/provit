@@ -51,8 +51,8 @@ export type Interaction = z.infer<typeof InteractionSchema>;
  * and measure ONE metric. One metric per spec keeps a comparison, a report and its trailers about one
  * number; a repository carries one spec per metric it cares about.
  *
- *   render-time          sum of React Profiler actualDuration over the measured commits (ms)
- *   render-count         components that actually re-rendered, over the measured commits (exact count)
+ *   render-time          time in React's render phase over the measured part, from V8's CPU samples (ms)
+ *   render-count         component renders React carried out over the measured part, from V8's call counts (exact count)
  *   interaction-latency  time from performing each interaction until the page has settled (ms, summed)
  *
  * The measured part is the interactions; with `includeMount` it is the initial mount (no interactions

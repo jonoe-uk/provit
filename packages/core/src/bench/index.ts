@@ -26,7 +26,7 @@ export interface RunOnce {
   digests: string[];
   previews: string[];
   /** React runs only: what the scan ranks, and the browser that measured. */
-  react?: { browser: string; components: Record<string, ComponentStat>; sourceFiles: string[] };
+  react?: { browser: string; components: Record<string, ComponentStat>; sourceFiles: string[]; otherRenderers: string[] };
 }
 
 export interface BenchResult {
@@ -65,7 +65,7 @@ export async function runOnce(root: string, spec: BenchSpec, extra: RunOnceOptio
     // Loaded on demand: esbuild and playwright-core are only needed for React specs.
     const { runReactOnce } = await import('./react.js');
     const run = await runReactOnce(root, spec);
-    return { value: run.value, digests: run.digests, previews: run.previews, react: { browser: run.browser, components: run.components, sourceFiles: run.sourceFiles } };
+    return { value: run.value, digests: run.digests, previews: run.previews, react: { browser: run.browser, components: run.components, sourceFiles: run.sourceFiles, otherRenderers: run.otherRenderers } };
   }
   return runNodeOnce(root, spec, extra);
 }
@@ -218,7 +218,8 @@ class Collector {
     if (metricKind(this.metric) === 'count' && this.samples.length > 0 && result.value !== this.samples[0]) {
       throw new NonDeterministicError(
         `the ${this.metric} changed between runs of the same code (${this.samples[0]} then ${result.value}); ` +
-          'an exact count must repeat for any change in it to mean something',
+          'an exact count must repeat for any change in it to mean something' +
+          (this.metric === 'render-count' ? '. Concurrent updates (useDeferredValue, startTransition) are one cause: React restarts them at varying points' : ''),
       );
     }
     if (!this.reference) {
@@ -283,10 +284,19 @@ export async function runInterleaved(
   const runs = assertRuns(opts.runs ?? spec.runs);
   const collectors = { base: new Collector(spec.metric), fix: new Collector(spec.metric) };
   const roots = { base: baseRoot, fix: fixRoot };
+  let baseRenderers: string[] = []; // the first run is always the base
   for (let run = 1; run <= runs; run++) {
     const order: ('base' | 'fix')[] = run % 2 === 1 ? ['base', 'fix'] : ['fix', 'base'];
     for (const side of order) {
       const result = await runOnce(roots[side], spec);
+      // Components run by another renderer are missing from the render count and time, so a fix may not bring one in.
+      if (result.react && spec.metric !== 'interaction-latency') {
+        if (side === 'base') baseRenderers = result.react.otherRenderers;
+        const added = result.react.otherRenderers.filter((name) => !baseRenderers.includes(name));
+        if (added.length > 0) {
+          throw new BenchError(`the fix renders through ${added.join(', ')}, which main does not use: those renders would not be measured`);
+        }
+      }
       collectors[side].add(result);
       opts.onRun?.({ side, run, of: runs, value: result.value, metric: spec.metric });
       await opts.afterRun?.({ side });

@@ -1,0 +1,11 @@
+{
+  "name": "@jonoe/provit-test-react-18",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Installs React 18 beside the repository's React 19, for the tests. Never published.",
+  "license": "Apache-2.0",
+  "dependencies": {
+    "react": "18.3.1",
+    "react-dom": "18.3.1"
+  }
+}
