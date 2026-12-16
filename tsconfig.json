@@ -9,6 +9,7 @@
     "checkJs": false,
     "skipLibCheck": true,
     "verbatimModuleSyntax": true,
+    "resolveJsonModule": true,
     "types": ["node"]
   },
   "include": ["packages/*/src", "packages/*/test", "scripts"],

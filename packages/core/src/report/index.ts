@@ -32,6 +32,7 @@ export function renderReport(c: ComparisonRecord, opts: { verifierNote?: string 
   push('');
 
   push('## Measurements', '');
+  push('Main and the fix were measured in alternating runs in the same session, so drift hits both alike.', '');
   push('| Metric | Before | After | Change |', '| --- | --- | --- | --- |');
   push(`| Median | ${ms(stats.before.median)} | ${ms(stats.after.median)} | ${pct(stats.changePct)} |`);
   push(`| Noise (scaled MAD) | ${ms(stats.before.noise)} | ${ms(stats.after.noise)} | |`);

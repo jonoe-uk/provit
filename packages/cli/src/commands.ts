@@ -3,16 +3,21 @@ import path from 'node:path';
 import {
   createBaseline,
   createFixWorktree,
-  findSpecs,
+  exitFor,
+  resolveSpec,
   headline,
   loadRecord,
   measureFix,
+  openPullRequest,
   publishReport,
+  verifyReportInGit,
   scan,
-  type BaselineRecord,
-  type ComparisonRecord,
+  summaryOfBaseline,
+  summaryOfComparison,
 } from '@jonoe/provit-core';
 import { EXIT, parse, UsageError, type Io } from './cli.js';
+
+export { exitFor };
 
 export type Command = (args: string[], io: Io, command: string) => Promise<number>;
 
@@ -37,24 +42,18 @@ const runsOf = (text?: string) => {
 
 /** Uses --spec, or the only benchmark spec committed on the base ref. */
 async function specFor(repo: string, base: string, given?: string): Promise<string> {
-  if (given) return given;
-  const specs = await findSpecs(repo, base);
-  if (specs.length === 0) throw new UsageError(`no provit.bench.json on ${base}; pass --spec <path>`);
-  if (specs.length > 1) throw new UsageError(`several benchmark specs on ${base}; pass --spec <path>:\n  ${specs.join('\n  ')}`);
-  return specs[0]!;
+  try {
+    return await resolveSpec(repo, base, given);
+  } catch (err) {
+    throw new UsageError((err as Error).message.replace('pass the spec path', 'pass --spec <path>'));
+  }
 }
 
 /** The exact command, so a person can run it again. */
 const ran = (command: string) => `\nRan: ${command}\n`;
 
-const progress = (io: Io, label: string) => (i: { run: number; of: number; ms: number }) =>
-  io.err(`  ${label} ${String(i.run).padStart(2)}/${i.of}  ${ms(i.ms)}\n`);
-
-/** Same rule as the exit codes in the help text. */
-export function exitFor(verdict: string, equivalent: boolean): number {
-  if (!equivalent || verdict === 'regressed') return EXIT.failed;
-  return verdict === 'improved' ? EXIT.accepted : EXIT.noChange;
-}
+const progress = (io: Io, label?: string) => (i: { side?: 'base' | 'fix'; run: number; of: number; ms: number }) =>
+  io.err(`  ${label ?? (i.side === 'base' ? 'main  ' : 'fix   ')} ${String(i.run).padStart(2)}/${i.of}  ${ms(i.ms)}\n`);
 
 const scanCommand: Command = async (args, io, command) => {
   const { values } = parse(args, {
@@ -109,20 +108,6 @@ const baselineCommand: Command = async (args, io, command) => {
   return EXIT.accepted;
 };
 
-function summaryOfBaseline(b: BaselineRecord) {
-  return {
-    id: b.id,
-    specPath: b.specPath,
-    baseRef: b.baseRef,
-    baseCommit: b.baseCommit,
-    median: b.summary.median,
-    noise: b.summary.noise,
-    runs: b.summary.n,
-    warnings: b.warnings,
-    command: b.command,
-  };
-}
-
 const worktreeCommand: Command = async (args, io, command) => {
   const { values } = parse(args, { ...common, baseline: { type: 'string' } });
   const baselineId = need(values.baseline, '--baseline <id>');
@@ -135,24 +120,6 @@ const worktreeCommand: Command = async (args, io, command) => {
   return EXIT.accepted;
 };
 
-function summaryOfComparison(c: ComparisonRecord) {
-  return {
-    id: c.id,
-    headline: headline(c),
-    verdict: c.verdict,
-    accepted: c.accepted,
-    equivalent: c.equivalence.equivalent,
-    mismatches: c.equivalence.mismatches,
-    changePct: c.stats.changePct,
-    before: { median: c.stats.before.median, noise: c.stats.before.noise, runs: c.stats.before.n },
-    after: { median: c.stats.after.median, noise: c.stats.after.noise, runs: c.stats.after.n },
-    mannWhitneyP: c.stats.mannWhitneyP,
-    branch: c.branch,
-    warnings: c.warnings,
-    command: c.command,
-  };
-}
-
 const measureCommand: Command = async (args, io, command) => {
   const { values } = parse(args, { ...common, baseline: { type: 'string' }, worktree: { type: 'string' } });
   const c = await measureFix({
@@ -160,7 +127,7 @@ const measureCommand: Command = async (args, io, command) => {
     baselineId: need(values.baseline, '--baseline <id>'),
     worktree: path.resolve(io.cwd, need(values.worktree, '--worktree <path>')),
     command,
-    onRun: progress(io, 'after '),
+    onRun: progress(io),
   });
   const code = exitFor(c.verdict, c.equivalence.equivalent);
   if (values.json) {
@@ -191,8 +158,29 @@ const reportCommand: Command = async (args, io, command) => {
   io.out(`${p.committed ? 'Committed' : 'Already committed'} ${p.commit.slice(0, 7)} on ${p.comparison.branch}\n`);
   io.out(`  ${p.markdownPath}\n  ${p.jsonPath}\n`);
   for (const [k, v] of Object.entries(p.trailers)) io.out(`  ${k}: ${v}\n`);
-  io.out(`\nNothing was pushed. Opening the PR comes with the MCP server.\n${ran(command)}`);
+  io.out(`\nNothing was pushed. To open a pull request: provit pr --comparison ${p.comparison.id}\n${ran(command)}`);
   return code;
+};
+
+const prCommand: Command = async (args, io, command) => {
+  const { values } = parse(args, {
+    ...common,
+    comparison: { type: 'string' },
+    remote: { type: 'string', default: 'origin' },
+    draft: { type: 'boolean', default: false },
+  });
+  const pr = await openPullRequest({
+    repo: repoOf(io, values.repo),
+    comparisonId: need(values.comparison, '--comparison <id>'),
+    remote: values.remote,
+    draft: values.draft,
+  });
+  if (values.json) {
+    io.out(`${JSON.stringify({ ...pr, command }, null, 2)}\n`);
+    return EXIT.accepted;
+  }
+  io.out(`Pushed ${pr.branch} to ${pr.remote} and opened a pull request against ${pr.base}\n  ${pr.url}\n${ran(command)}`);
+  return EXIT.accepted;
 };
 
 /** The fields a report written by `provit report` always has. A hand-made file with two of them is not a report. */
@@ -220,7 +208,7 @@ function readReport(file: string, text: string) {
 }
 
 const checkCommand: Command = async (args, io, command) => {
-  const { values, positionals } = parse(args, common);
+  const { values, positionals } = parse(args, { ...common, 'file-only': { type: 'boolean', default: false } });
   if (positionals.length !== 1) throw new UsageError('check takes exactly one <provit-report.json>');
   const file = path.resolve(io.cwd, positionals[0]!);
   let text: string;
@@ -230,9 +218,23 @@ const checkCommand: Command = async (args, io, command) => {
     throw new Error(`cannot read ${file}: ${(err as Error).message}`);
   }
   const { verdict, equivalent } = readReport(file, text);
+  let checked: 'record' | 'git' | 'file' = 'file';
+  const note = (c: string) =>
+    c === 'git'
+      ? 'note: no local measurement record, so this shows the report, commit and code agree, not that the numbers were measured here\n'
+      : 'note: --file-only, so only the file was checked\n';
+  if (!values['file-only']) {
+    // The default: the report must also agree with the commit and the code in git. A file that merely
+    // has the right fields is not evidence.
+    const git = await verifyReportInGit(file);
+    if (!git.ok) {
+      throw new Error(`${file} does not check out against git:\n  ${git.problems.join('\n  ')}\n(--file-only checks the file alone)`);
+    }
+    checked = git.crossChecked ? 'record' : 'git';
+  }
   const code = exitFor(verdict, equivalent);
-  if (values.json) io.out(`${JSON.stringify({ verdict, equivalent, exit: code, command })}\n`);
-  else io.out(`verdict ${verdict}, outputs ${equivalent ? 'matched' : 'differ'}: exit ${code}\n${ran(command)}`);
+  if (values.json) io.out(`${JSON.stringify({ verdict, equivalent, exit: code, git: checked, command })}\n`);
+  else io.out(`verdict ${verdict}, outputs ${equivalent ? 'matched' : 'differ'}: exit ${code}\n${checked === 'record' ? '' : note(checked)}${ran(command)}`);
   return code;
 };
 
@@ -242,5 +244,6 @@ export const commands: Record<string, Command> = {
   worktree: worktreeCommand,
   measure: measureCommand,
   report: reportCommand,
+  pr: prCommand,
   check: checkCommand,
 };

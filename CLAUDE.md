@@ -8,6 +8,7 @@
 npm install          # workspaces; links packages/*
 npm test             # node:test via tsx, all packages
 npm run typecheck    # tsc, no emit
+npm run build        # esbuild: packages/cli/dist/provit.mjs and packages/mcp/dist/provit-mcp.mjs, runner files beside each
 npm run day1         # full loop through the core API on examples/node-fib in a scratch git repo
 npm run provit -- <command>   # the CLI from source: scan, baseline, worktree, measure, report, check
 ```
@@ -20,7 +21,8 @@ npm run provit -- baseline --repo <repo>                        # prints a basel
 npm run provit -- worktree --repo <repo> --baseline <id>        # isolated branch; make one fix there
 npm run provit -- measure --repo <repo> --baseline <id> --worktree <path>
 npm run provit -- report --repo <repo> --comparison <id>        # report files + commit with trailers
-npm run provit -- check <worktree>/provit-report.json           # CI gate
+npm run provit -- pr --repo <repo> --comparison <id>            # push the branch, open a PR (needs gh); accepted fixes only
+npm run provit -- check <worktree>/provit-report.json           # CI gate; also verifies the report against git
 ```
 
 Exit codes: 0 accepted, 1 regressed or outputs differ, 2 error, 3 no clear change.
@@ -30,8 +32,9 @@ Never commit or push unless asked.
 ## Layout
 
 - `packages/core` (`@jonoe/provit-core`): the engine. `bench/` (spec, child-process runner, canonical output digests), `detect/` (scan: CPU-profile ranking), `compare/` (median, noise, Mann-Whitney, verdict), `git/` (worktrees, reading files at a ref), `fixer/` (interface only), `report/` (render, plus `publish.ts`: report files and the trailer commit). Top level: `baseline.ts`, `measure.ts`, `store.ts`, `env.ts`, `equivalence.ts`.
-- `packages/cli` (`@jonoe/provit`): `cli.ts` (dispatch, exit codes), `commands.ts` (six commands, `node:util` parseArgs, no dependencies). No `bin` or build until Day 6; run it with `npm run provit`.
-- `packages/mcp` (`@jonoe/provit-mcp`): stub until Day 3. CLI and MCP stay thin: no measurement logic outside core.
+- `packages/cli` (`@jonoe/provit`): `cli.ts` (dispatch, exit codes), `commands.ts` (seven commands, `node:util` parseArgs, no dependencies). `npm run build` bundles it with `bin: provit`; still `private` until the Day 6 publish.
+- `packages/mcp` (`@jonoe/provit-mcp`): `server.ts` (`createProvitServer`: five tools, zod inputs), `main.ts` (stdio, `--allow-pr`). CLI and MCP stay thin: no measurement logic outside core, and the summaries both return come from `core/src/summary.ts`.
+- `scripts/build.mjs`: esbuild bundles. `runner.mjs` and `canonical.mjs` are copied beside each bundle because the runner starts as its own bare `node` process.
 - `examples/`: small apps with planted slowdowns. They double as end-to-end tests.
 - `packages/core/test/fixtures/`: candidate fixes used by tests. Keep them out of `examples/` so an agent working on an example cannot read the answer.
 
@@ -42,11 +45,11 @@ Never commit or push unless asked.
 3. **Never touch the user's working tree.** Fixes happen in a worktree on a `provit/<name>-<id>` branch. PROVIT's worktrees and records live under the repo's `.git/provit/`.
 4. **Improved = at least 5% faster AND more than 2x run-to-run noise, on the median of 10 runs.** Noise is scaled MAD (larger of the two sides). Exact counts: any drop counts. Mann-Whitney p is reported, not a gate.
 5. **A faster fix whose outputs differ is not a fix.** `accepted` needs `improved` and `equivalent`.
-6. **One run = one fresh Node process**, `NODE_ENV=production`, all `NODE_*` variables stripped, child killed once it replies. A sample includes module import time. Return values AND mutated arguments are digested for the differential check.
-7. `measureFix` refuses to compare across a different Node version, platform, arch, hardware or build mode, and refuses any path that is not the root of a PROVIT fix worktree (`.git/provit/worktrees/`), and refuses if the benchmark created or changed files in it.
+6. **One run = one fresh Node process**, `NODE_ENV=production`, all `NODE_*` variables stripped, child killed once it replies. **The parent's clock times it.** There is no IPC channel (a hostile target can write junk to one and crash the parent). The job goes in on stdin; the runner marks its phases and returns its result on one ordered pipe (fd 4), through a `writeSync` captured before the target loads, with a nonce the target never sees. A sample is import time plus the timed pass between the parent's timestamps of those markers, so a target cannot report a shorter time or forge a marker. Each run gets a fresh empty `TMPDIR`. Warm-up is not timed. Return values AND mutated arguments are digested for the differential check.
+7. **`measureFix` measures main again, interleaved with the fix** (base, fix, fix, base, ...) in the same session, so drift hits both alike. The stored baseline supplies the spec, environment and expected outputs; main must still match them, and a drift of over 10% in main's median is a warning. **After every run both checkouts are fingerprinted**: the fix's code executes right next to main's checkout (`.git/provit/tmp/`), so a run that edits main or leaves a cache behind is refused at once. `measureFix` refuses to compare across a different Node version, platform, arch, hardware or build mode, and refuses any path that is not the root of a PROVIT fix worktree (`.git/provit/worktrees/`), and refuses if the benchmark created or changed files in it.
 8. `loadBaseline` re-reads the spec at the base commit, checks its hash, and requires the commit to still be on `baseRef` (never a `provit/*` branch). Samples and digests in the record are trusted as written: records are not tamper-proof against something with write access to `.git`.
 9. Run git with `execFile`, never a shell. Ids, commits and paths from callers are validated before use.
-10. Known limit: measured code shares a process with the timer. The runner captures the clock and IPC first and checks a nonce, but code patching `JSON` or `Array.prototype` could still fake digests or timing (e.g. via `process._send`). Warm-up cost is not timed. The diff review and the independent verifier cover that.
+10. Known limits: measured code shares a process with the runner, so code that patches `JSON` or `Array.prototype` could still fake the output digests (timing is the parent's, so that part is safe). A fix can still write outside the temp dir, the worktree and main's checkout (e.g. `$HOME`) or leave a detached grandchild process; only a real sandbox closes that. The diff review and the independent verifier cover these. Specs are timed whole: keep import time and per-run setup honest, because they count.
 
 ## Conventions
 
@@ -68,11 +71,20 @@ Never commit or push unless asked.
 - It commits with `--no-verify`, then re-checks what landed (code and trailers) and undoes the commit if a post-commit hook changed either.
 - `measure` refuses git-ignored files and any existing `provit-report.*` in the worktree: those files are excluded from the diff, so they must be PROVIT's own. One fix per branch; start a new worktree to measure again.
 - `git()` strips `GIT_DIR`, `GIT_INDEX_FILE` and similar, so running from a hook cannot redirect it to the user's repo or index. Diffs use `--no-ext-diff --no-textconv`.
-- `provit check` only passes a file that has every field `report` writes and is self-consistent (`accepted` agrees with verdict and equivalence). It checks the file, not git; the trailers on the commit are the cross-check.
-- It never pushes and never opens a PR: that comes with the MCP `provit_report` tool, with an explicit opt-in.
+- `provit check` passes a file only if it has every field `report` writes, is self-consistent, and agrees with git (`verifyReportInGit`): the file is committed and unmodified, the commit's trailers match it, and the code at HEAD has the diff fingerprint the report recorded. `--file-only` skips the git half. Where the local measurement record exists (the machine that measured), the committed report must also equal what that record renders to, so editing the report and amending the commit cannot pass. Without the record (CI) it is a consistency check only: whoever can write a commit can write a matching report, trailers and fingerprint, and `check` says so. In GitHub Actions, check out the PR head, not the merge ref, or the diff includes main's newer commits.
+- `report` never pushes and never opens a PR. `provit pr` (and `provit_report` with `open_pr`) pushes and opens a PR using the user's `gh` login, and ties everything that leaves the machine to the stored comparison record, not to files an agent could have edited: the record says accepted; the fix branch is checked out; HEAD's diff equals the record's `diffHash`; the committed report files equal what the record renders to; the commit is pushed by SHA; the PR body is the committed copy written to a fresh temp file (never the working-directory file, which could be a symlink). Push and `gh` have a 120 s timeout and no prompts.
+
+## MCP server
+
+`npx -y @jonoe/provit-mcp [--allow-pr]` (stdio). Tools: `provit_scan`, `provit_baseline`, `provit_worktree`, `provit_measure`, `provit_report`.
+
+- Outputs are small (summary, verdict, ids, never raw samples) and carry the exact CLI command.
+- A fix that regressed or whose outputs differ is a normal result (`exit` 1), not a tool error. Bad input, a refused worktree and so on are tool errors.
+- `open_pr` on `provit_report` is refused unless the server was started with `--allow-pr` or `PROVIT_ALLOW_PR=1`. The agent cannot flip that through a tool argument, so a single `mcp__provit__*` allow rule does not also approve publishing. The refusal happens before anything is written.
+- Long calls: `provit_baseline` and `provit_measure` run 10 to 20 fresh processes. Specs should take well under a second per run, or a client with a short tool timeout will give up first.
 
 CLI: every human output ends with `Ran: <exact command>` (paths made absolute); `report` uses the same exit codes as `measure`.
 
 ## Status
 
-Days 1 and 2 of 7 done (Node core, CLI, trailers). Next: Day 3 MCP server, five tools over stdio, tested in Claude Code, Cursor and VS Code. Keep tool outputs small.
+Days 1 to 3 of 7 done (Node core, CLI, trailers, MCP server, build, PR opening, git-verified check, interleaved measuring). The MCP server is tested over real stdio with the official MCP client, not yet by hand in Claude Code, Cursor and VS Code. Next: Day 4, React. Day 6: publish (bundle core into both packages, add LICENSE, decide on package-lock.json).

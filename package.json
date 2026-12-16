@@ -15,10 +15,12 @@
     "test": "node --import tsx --test \"packages/*/test/**/*.test.ts\"",
     "typecheck": "tsc -p tsconfig.json",
     "provit": "tsx packages/cli/src/main.ts",
-    "day1": "tsx scripts/day1.ts"
+    "day1": "tsx scripts/day1.ts",
+    "build": "node scripts/build.mjs"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
+    "esbuild": "^0.28.2",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2"
   }

@@ -1,11 +1,11 @@
 import { lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
-import { runBenchmark } from './bench/index.js';
-import { compareSamples } from './compare/index.js';
+import { runInterleaved } from './bench/index.js';
+import { compareSamples, median } from './compare/index.js';
 import { captureEnvironment, environmentMismatches, loadWarning } from './env.js';
 import { checkEquivalence } from './equivalence.js';
 import { loadBaseline } from './baseline.js';
-import { assertWorktreeOf, currentBranch, diffFingerprint, diffSummary, ignoredFiles, repoRoot, REPORT_FILES, worktreeFingerprint } from './git/index.js';
+import { assertWorktreeOf, currentBranch, diffFingerprint, diffSummary, ignoredFiles, repoRoot, REPORT_FILES, withDetachedWorktree, worktreeFingerprint } from './git/index.js';
 import { newId, saveRecord } from './store.js';
 import type { ComparisonRecord } from './types.js';
 
@@ -14,13 +14,14 @@ export class MeasureRefused extends Error {}
 // lstat, not access: a dangling symlink named like a report file must count as existing.
 const exists = (file: string) => lstat(file).then(() => true, () => false);
 
-const STALE_AFTER_MS = 30 * 60 * 1000;
+const DRIFT_WARN = 0.1;
 
-/** The baseline was taken in an earlier moment; machine conditions may have changed since. */
-function staleWarning(createdAt: string): string | undefined {
-  const age = Date.now() - Date.parse(createdAt);
-  return age > STALE_AFTER_MS
-    ? `baseline is ${Math.round(age / 60000)} minutes old; machine conditions may have changed since it was taken`
+/** The comparison uses fresh runs of main, so a drifted baseline is worth saying, not worth failing on. */
+function driftWarning(baselineMedian: number, freshMedian: number): string | undefined {
+  const drift = (freshMedian - baselineMedian) / baselineMedian;
+  return Math.abs(drift) > DRIFT_WARN
+    ? `main now measures ${freshMedian.toFixed(1)} ms against ${baselineMedian.toFixed(1)} ms when the baseline was taken ` +
+        `(${drift > 0 ? '+' : ''}${(drift * 100).toFixed(0)}%): machine conditions changed. The comparison uses the fresh, interleaved runs of main.`
     : undefined;
 }
 
@@ -30,13 +31,17 @@ export interface MeasureOptions {
   /** The fix worktree from createFixWorktree. */
   worktree: string;
   command?: string;
-  onRun?: (info: { run: number; of: number; ms: number }) => void;
+  onRun?: (info: { side: 'base' | 'fix'; run: number; of: number; ms: number }) => void;
 }
 
 /**
  * Measures the fix against a stored baseline. The spec comes from the baseline record (which read
  * it from main), never from the worktree, so a fix cannot change its own test. Refuses to compare
  * if the machine, Node version or build mode differs from when the baseline was taken.
+ *
+ * Main is measured again here, alternating run by run with the fix in the same session, so drift
+ * since the baseline (load, thermal throttling) affects both sides alike. The stored baseline
+ * supplies the spec, the environment and the expected outputs, and a drift check.
  */
 export async function measureFix(opts: MeasureOptions): Promise<ComparisonRecord> {
   const repo = await repoRoot(opts.repo);
@@ -72,12 +77,28 @@ export async function measureFix(opts: MeasureOptions): Promise<ComparisonRecord
   if (diff.files.length === 0) throw new MeasureRefused('the worktree has no changes to measure');
 
   const before = await worktreeFingerprint(worktree);
-  const after = await runBenchmark(worktree, baseline.spec, { onRun: opts.onRun });
-  if ((await worktreeFingerprint(worktree)) !== before) {
-    // A run that leaves files behind can hand a cache to the next run, which defeats fresh-process-per-run.
-    throw new MeasureRefused('the benchmark created or changed files in the worktree; results are not trustworthy');
+  const { base, fix: after } = await withDetachedWorktree(repo, baseline.baseCommit, async (baseDir) => {
+    const baseBefore = await worktreeFingerprint(baseDir);
+    return runInterleaved(baseDir, worktree, baseline.spec, {
+      onRun: opts.onRun,
+      // Checked after every run. The fix's code executes next to main's checkout, so a run that edits
+      // main to slow it down (or leaves a cache behind for the next run) has to be caught right away.
+      afterRun: async () => {
+        if ((await worktreeFingerprint(baseDir)) !== baseBefore) {
+          throw new MeasureRefused('a benchmark run changed the checkout of main; the comparison is not trustworthy');
+        }
+        if ((await worktreeFingerprint(worktree)) !== before) {
+          // A run that leaves files behind can hand a cache to the next run, which defeats fresh-process-per-run.
+          throw new MeasureRefused('the benchmark created or changed files in the worktree; results are not trustworthy');
+        }
+      },
+    });
+  });
+  // Main must still give the answers the baseline recorded, or the "expected outputs" cannot be trusted.
+  if (checkEquivalence(baseline, base).equivalent === false) {
+    throw new MeasureRefused('main no longer gives the outputs recorded in the baseline; take a new baseline');
   }
-  const stats = compareSamples(baseline.samples, after.samples, 'time');
+  const stats = compareSamples(base.samples, after.samples, 'time');
   const equivalence = checkEquivalence(baseline, after);
 
   const record: ComparisonRecord = {
@@ -92,8 +113,9 @@ export async function measureFix(opts: MeasureOptions): Promise<ComparisonRecord
     metric: baseline.spec.metric,
     stats,
     verdict: stats.verdict,
-    beforeSamples: baseline.samples,
+    beforeSamples: base.samples,
     afterSamples: after.samples,
+    baselineSamples: baseline.samples,
     equivalence,
     accepted: stats.verdict === 'improved' && equivalence.equivalent,
     diff,
@@ -103,7 +125,7 @@ export async function measureFix(opts: MeasureOptions): Promise<ComparisonRecord
     warnings: [
       ...baseline.warnings,
       loadWarning(env),
-      staleWarning(baseline.createdAt),
+      driftWarning(baseline.summary.median, median(base.samples)),
     ].filter((w): w is string => Boolean(w)),
     baselineCommand: baseline.command,
     command: opts.command,

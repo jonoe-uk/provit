@@ -118,3 +118,12 @@ export async function scan(opts: ScanOptions): Promise<ScanResult> {
     await rm(profileDir, { recursive: true, force: true });
   }
 }
+
+/** Uses the given spec, or the only benchmark spec committed on the base ref. */
+export async function resolveSpec(repo: string, base: string, given?: string): Promise<string> {
+  if (given) return given;
+  const specs = await findSpecs(repo, base);
+  if (specs.length === 0) throw new Error(`no provit.bench.json on ${base}; pass the spec path`);
+  if (specs.length > 1) throw new Error(`several benchmark specs on ${base}; pass the spec path:\n  ${specs.join('\n  ')}`);
+  return specs[0]!;
+}

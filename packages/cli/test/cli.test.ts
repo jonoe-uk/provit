@@ -1,12 +1,12 @@
 // The CLI end to end, in-process, on a scratch git repo. One real subprocess test checks the entry point.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { copyFile, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { before, describe, test } from 'node:test';
+import { after, before, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { git, readTrailers } from '@jonoe/provit-core';
+import { diffFingerprint, git, readTrailers } from '@jonoe/provit-core';
 import { FIB_FILE, FIB_SPEC, FIXTURES, makeScratchRepo } from '../../core/test/helpers.js';
 import { EXIT, run } from '../src/cli.js';
 
@@ -75,22 +75,22 @@ describe('check (the CI gate)', () => {
     ];
     for (const [verdict, equivalent, expected] of cases) {
       const file = await write(report(verdict, equivalent));
-      assert.equal((await provit('.', 'check', file)).code, expected, `${verdict} equivalent=${equivalent}`);
+      assert.equal((await provit('.', 'check', '--file-only', file)).code, expected, `${verdict} equivalent=${equivalent}`);
     }
   });
 
   test('anything that is not a real PROVIT report is an error, never a pass', async () => {
     // The two fields alone, which a person could type by hand.
-    assert.equal((await provit('.', 'check', await write({ verdict: 'improved', equivalence: { equivalent: true } }))).code, EXIT.error);
+    assert.equal((await provit('.', 'check', '--file-only', await write({ verdict: 'improved', equivalence: { equivalent: true } }))).code, EXIT.error);
     // Looks complete but contradicts itself.
-    assert.equal((await provit('.', 'check', await write(report('improved', true, false)))).code, EXIT.error);
-    assert.equal((await provit('.', 'check', await write(report('improved', false, true)))).code, EXIT.error);
-    assert.equal((await provit('.', 'check', await write({ verdict: 'fine' }))).code, EXIT.error);
-    assert.equal((await provit('.', 'check', await write({}))).code, EXIT.error);
-    assert.equal((await provit('.', 'check', '/no/such/file.json')).code, EXIT.error);
+    assert.equal((await provit('.', 'check', '--file-only', await write(report('improved', true, false)))).code, EXIT.error);
+    assert.equal((await provit('.', 'check', '--file-only', await write(report('improved', false, true)))).code, EXIT.error);
+    assert.equal((await provit('.', 'check', '--file-only', await write({ verdict: 'fine' }))).code, EXIT.error);
+    assert.equal((await provit('.', 'check', '--file-only', await write({}))).code, EXIT.error);
+    assert.equal((await provit('.', 'check', '--file-only', '/no/such/file.json')).code, EXIT.error);
     assert.equal((await provit('.', 'check')).code, EXIT.error);
     const good = await write(report('improved', true));
-    assert.equal((await provit('.', 'check', good, good)).code, EXIT.error, 'only one report at a time');
+    assert.equal((await provit('.', 'check', '--file-only', good, good)).code, EXIT.error, 'only one report at a time');
   });
 });
 
@@ -207,6 +207,187 @@ describe('scan, baseline, worktree, measure, report', { concurrency: false }, ()
     assert.equal(r.code, EXIT.error);
     assert.match(r.err, /changed since comparison .* measured it/);
     await assert.rejects(readFile(path.join(wt.path, 'provit-report.md')), 'no report may be written for unmeasured code');
+  });
+
+  /** A fix that was measured and reported, ready for check and pr to look at. */
+  async function reported(fixture = 'fib.memoise.js') {
+    const wt = json<{ path: string; branch: string }>(await provit(repo, 'worktree', '--baseline', baselineId, '--json'));
+    await copyFile(path.join(FIXTURES, fixture), path.join(wt.path, FIB_FILE));
+    const cmp = json<{ id: string }>(await provit(repo, 'measure', '--baseline', baselineId, '--worktree', wt.path, '--json'));
+    await provit(repo, 'report', '--comparison', cmp.id);
+    return { wt, cmp, file: path.join(wt.path, 'provit-report.json') };
+  }
+  const commitAll = (dir: string, message: string) =>
+    git(dir, ['-c', 'user.name=x', '-c', 'user.email=x@x.invalid', 'commit', '-qam', message]);
+
+  test('check also verifies the report against git: tampering with the file, the claim or the code is caught', async () => {
+    const { wt, file } = await reported();
+    assert.equal((await provit('.', 'check', file)).code, EXIT.accepted);
+
+    // 1. Edit the working copy after the commit.
+    const original = await readFile(file, 'utf8');
+    await writeFile(file, original.replace('"improved"', '"no-clear-change"'));
+    let r = await provit('.', 'check', file);
+    assert.equal(r.code, EXIT.error);
+    assert.match(r.err, /differs from the committed copy/);
+    await writeFile(file, original);
+
+    // 2. Change the code after the report.
+    await writeFile(path.join(wt.path, FIB_FILE), `${await readFile(path.join(wt.path, FIB_FILE), 'utf8')}\n// sneaked in\n`);
+    await commitAll(wt.path, 'change after measuring');
+    r = await provit('.', 'check', file);
+    assert.equal(r.code, EXIT.error);
+    assert.match(r.err, /not the code the report measured/);
+  });
+
+  test('a forged report that flips a regressed fix to accepted is caught by the commit trailers', async () => {
+    const { wt, file } = await reported('fib.binet-floor.js');
+    assert.equal((await provit('.', 'check', file)).code, EXIT.failed, 'honest report: outputs differ');
+
+    const forged = JSON.parse(await readFile(file, 'utf8'));
+    forged.accepted = true;
+    forged.equivalence.equivalent = true;
+    await writeFile(file, JSON.stringify(forged, null, 2));
+    // Amend, so the honest commit message and its trailers stay; only the report's claim changes.
+    await git(wt.path, ['-c', 'user.name=x', '-c', 'user.email=x@x.invalid', 'commit', '-qa', '--amend', '--no-edit', '--no-verify']);
+    assert.equal((await provit('.', 'check', '--file-only', file)).code, EXIT.accepted, 'the file alone looks fine');
+    const r = await provit('.', 'check', file);
+    assert.equal(r.code, EXIT.error);
+    assert.match(r.err, /Provit-Equivalent: no, the report says yes/);
+  });
+
+  test('check needs a git repository unless --file-only is given', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'provit-nogit-'));
+    const { file } = await reported();
+    const copy = path.join(dir, 'provit-report.json');
+    await copyFile(file, copy);
+    const r = await provit('.', 'check', copy);
+    assert.equal(r.code, EXIT.error);
+    assert.match(r.err, /not inside a git repository/);
+    assert.equal((await provit('.', 'check', '--file-only', copy)).code, EXIT.accepted);
+  });
+
+  describe('pr', () => {
+    let remote: string;
+    let argsFile: string;
+    let bodyCopy: string;
+    let oldPath: string | undefined;
+
+    before(async () => {
+      remote = await mkdtemp(path.join(os.tmpdir(), 'provit-remote-'));
+      execFileSync('git', ['init', '-q', '--bare', remote]);
+      execFileSync('git', ['remote', 'add', 'origin', remote], { cwd: repo });
+
+      // A stand-in for `gh` that records its arguments, so no real GitHub is touched.
+      const bin = await mkdtemp(path.join(os.tmpdir(), 'provit-gh-'));
+      argsFile = path.join(bin, 'args.txt');
+      bodyCopy = path.join(bin, 'body.md');
+      await writeFile(
+        path.join(bin, 'gh'),
+        `#!/bin/sh\nprintf '%s\\n' "$@" > "${argsFile}"\nwhile [ $# -gt 0 ]; do if [ "$1" = "--body-file" ]; then cp "$2" "${bodyCopy}"; fi; shift; done\necho "https://github.example/jonoe-uk/provit/pull/7"\n`,
+      );
+      await chmod(path.join(bin, 'gh'), 0o755);
+      oldPath = process.env.PATH;
+      process.env.PATH = `${bin}${path.delimiter}${process.env.PATH}`;
+    });
+
+    test('pushes the branch and opens a PR whose body is the report, for an accepted fix only', async () => {
+      const { wt, cmp } = await reported();
+      const r = await provit(repo, 'pr', '--comparison', cmp.id, '--json');
+      assert.equal(r.code, 0, r.err);
+      const pr = json<{ url: string; branch: string; base: string; commit: string }>(r);
+      assert.equal(pr.url, 'https://github.example/jonoe-uk/provit/pull/7');
+      assert.equal(pr.base, 'main');
+
+      const heads = execFileSync('git', ['ls-remote', '--heads', remote], { encoding: 'utf8' });
+      assert.match(heads, new RegExp(`refs/heads/${wt.branch}$`, 'm'));
+      const args = (await readFile(argsFile, 'utf8')).trim().split('\n');
+      assert.deepEqual(args.slice(0, 6), ['pr', 'create', '--head', wt.branch, '--base', 'main']);
+      const bodyArg = args[args.indexOf('--body-file') + 1]!;
+      assert.ok(!bodyArg.startsWith(wt.path), 'the body is not read from the fix worktree');
+      assert.equal(await readFile(bodyCopy, 'utf8'), await git(wt.path, ['show', 'HEAD:provit-report.md']), 'the body is the committed report');
+      assert.equal(pr.commit, (await git(wt.path, ['rev-parse', 'HEAD'])).trim());
+      assert.equal((await git(repo, ['status', '--porcelain'])).trim(), '', 'the user tree stays clean');
+    });
+
+    test('a symlink or edit in the working copy of provit-report.md never reaches the PR body', async () => {
+      const { wt, cmp } = await reported();
+      const secret = path.join(wt.path, '..', 'secret.txt');
+      await writeFile(secret, 'TOP SECRET');
+      await rm(path.join(wt.path, 'provit-report.md'));
+      await symlink(secret, path.join(wt.path, 'provit-report.md'));
+      const r = await provit(repo, 'pr', '--comparison', cmp.id);
+      assert.equal(r.code, 0, r.err);
+      const body = await readFile(bodyCopy, 'utf8');
+      assert.doesNotMatch(body, /TOP SECRET/);
+      assert.match(body, /^# PROVIT proof/);
+    });
+
+    test('a branch that is detached, or moved to other code, is refused', async () => {
+      const a = await reported();
+      await git(a.wt.path, ['checkout', '-q', '--detach']);
+      const detached = await provit(repo, 'pr', '--comparison', a.cmp.id);
+      assert.equal(detached.code, EXIT.error);
+      assert.match(detached.err, /not on provit\//);
+
+      const b = await reported();
+      await writeFile(path.join(b.wt.path, FIB_FILE), `${await readFile(path.join(b.wt.path, FIB_FILE), 'utf8')}\n// unmeasured\n`);
+      await commitAll(b.wt.path, 'unmeasured change');
+      const moved = await provit(repo, 'pr', '--comparison', b.cmp.id);
+      assert.equal(moved.code, EXIT.error);
+      assert.match(moved.err, /does not check out against git|not the code/);
+    });
+
+    test('a report re-forged for new code, with matching fingerprint and trailers, fails against the measurement record', async () => {
+      const { wt, cmp, file } = await reported();
+      // 1. unmeasured code goes in, as a new commit
+      await writeFile(path.join(wt.path, FIB_FILE), `${await readFile(path.join(wt.path, FIB_FILE), 'utf8')}\nexport const sneaky = 1;\n`);
+      await commitAll(wt.path, 'unmeasured change');
+      // 2. the forger recomputes the fingerprint of what is now there and writes it into the report
+      const report = JSON.parse(await readFile(file, 'utf8'));
+      report.diffHash = await diffFingerprint(wt.path, report.baseCommit, { committed: true });
+      await writeFile(file, JSON.stringify(report, null, 2));
+      // 3. and amends the commit with the same trailers (--no-edit keeps them)
+      await git(wt.path, ['-c', 'user.name=x', '-c', 'user.email=x@x.invalid', 'commit', '-qa', '--amend', '--no-edit', '--no-verify']);
+
+      const check = await provit('.', 'check', file);
+      assert.equal(check.code, EXIT.error);
+      assert.match(check.err, /differs from the measurement record/);
+      assert.equal((await provit('.', 'check', '--file-only', file)).code, EXIT.accepted, 'the file alone is fine');
+      const pr = await provit(repo, 'pr', '--comparison', cmp.id);
+      assert.equal(pr.code, EXIT.error);
+      assert.match(pr.err, /differs from the measurement record|not the code that was measured/);
+    });
+
+    test('no PR for a fix whose outputs differ, or whose report was never committed', async () => {
+      const bad = await reported('fib.binet-floor.js');
+      const r = await provit(repo, 'pr', '--comparison', bad.cmp.id);
+      assert.equal(r.code, EXIT.error);
+      assert.match(r.err, /no proof, no PR/);
+
+      const wt = json<{ path: string }>(await provit(repo, 'worktree', '--baseline', baselineId, '--json'));
+      await copyFile(path.join(FIXTURES, 'fib.memoise.js'), path.join(wt.path, FIB_FILE));
+      const cmp = json<{ id: string }>(await provit(repo, 'measure', '--baseline', baselineId, '--worktree', wt.path, '--json'));
+      const unpublished = await provit(repo, 'pr', '--comparison', cmp.id);
+      assert.equal(unpublished.code, EXIT.error);
+      assert.match(unpublished.err, /does not check out against git/);
+    });
+
+    test('an unknown remote is a clear error, and nothing is pushed', async () => {
+      const { cmp } = await reported();
+      const r = await provit(repo, 'pr', '--comparison', cmp.id, '--remote', 'nowhere');
+      assert.equal(r.code, EXIT.error);
+      assert.match(r.err, /no git remote named "nowhere"/);
+      assert.equal((await provit(repo, 'pr', '--comparison', cmp.id, '--remote', '-evil')).code, EXIT.error);
+    });
+
+    test('pr needs --comparison', async () => {
+      assert.match((await provit(repo, 'pr')).err, /missing --comparison/);
+    });
+
+    after(() => {
+      if (oldPath !== undefined) process.env.PATH = oldPath;
+    });
   });
 
   test('human output names the next step', async () => {

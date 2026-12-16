@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, type ParseArgsOptionsConfig } from 'node:util';
+import { commandLine } from '@jonoe/provit-core';
 import { commands, type Command } from './commands.js';
 
 /**
@@ -29,7 +30,10 @@ Commands:
   worktree   --baseline <id>                           create an isolated branch for the fix
   measure    --baseline <id> --worktree <path>         measure the fix and compare
   report     --comparison <id>                         write the proof report and commit with trailers
-  check      <provit-report.json>                      exit non-zero unless the report shows an accepted fix
+  pr         --comparison <id> [--remote origin]       push the branch and open a PR (uses your gh login)
+  check      <provit-report.json> [--file-only]        exit non-zero unless the report shows an accepted fix;
+                                                       checks it against the commit, the code and, where it
+                                                       exists, the local measurement record
 
 Every command takes --repo <path> (default: the current directory) and --json.
 Exit codes: 0 accepted, 1 regressed or outputs differ, 2 error, 3 no clear change.
@@ -40,21 +44,7 @@ export function version(): string {
   return (JSON.parse(readFileSync(file, 'utf8')) as { version: string }).version;
 }
 
-const PATH_FLAGS = ['--repo', '--worktree'];
-
-/**
- * The command line as typed, quoted so it can be pasted back into a shell. Paths given with
- * --repo and --worktree are made absolute, so the line works from any directory.
- */
-export function commandLine(name: string, args: string[], cwd = process.cwd()): string {
-  const quote = (a: string) => (/^[\w@%+=:,./-]+$/.test(a) ? a : `'${a.replaceAll("'", "'\\''")}'`);
-  const resolved = args.map((arg, i) => {
-    const flag = PATH_FLAGS.find((f) => arg.startsWith(`${f}=`));
-    if (flag) return `${flag}=${path.resolve(cwd, arg.slice(flag.length + 1))}`;
-    return PATH_FLAGS.includes(args[i - 1] ?? '') ? path.resolve(cwd, arg) : arg;
-  });
-  return ['provit', name, ...resolved].map(quote).join(' ');
-}
+export { commandLine };
 
 export interface Parsed<T extends ParseArgsOptionsConfig> {
   values: ReturnType<typeof parseArgs<{ options: T; allowPositionals: true }>>['values'];

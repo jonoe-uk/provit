@@ -36,8 +36,11 @@ export interface ComparisonRecord {
   metric: BenchSpec['metric'];
   stats: ComparisonStats;
   verdict: Verdict;
+  /** Fresh runs of main, alternating with the fix runs in the same session. */
   beforeSamples: number[];
   afterSamples: number[];
+  /** The earlier baseline's runs, kept for the drift check only. */
+  baselineSamples: number[];
   equivalence: Equivalence;
   /** Improved, and outputs matched. The only state that earns a report and a PR. */
   accepted: boolean;

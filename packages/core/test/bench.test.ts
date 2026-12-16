@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, realpath, writeFile } from 'node:fs/promises'
 import os from 'node:os';
 import path from 'node:path';
 import { before, test } from 'node:test';
-import { assertRuns, parseSpec, runBenchmark, type BenchSpec } from '../src/bench/index.js';
+import { assertRuns, parseSpec, runBenchmark, runInterleaved, type BenchSpec } from '../src/bench/index.js';
 import { digest } from '../src/bench/canonical.mjs';
 
 let root: string;
@@ -36,10 +36,10 @@ test('a target that overwrites process.hrtime cannot zero its own time', async (
   assert.ok(Math.min(...samples) >= 25, `expected >= 25 ms, got ${samples}`);
 });
 
-test('a target that forges its own IPC reply is ignored', async () => {
+test('a target that forges its own reply, by IPC or on the marker pipe, is ignored', async () => {
   const spec = await target(
     'forged-reply',
-    'process.send({ ok: true, ms: 0.001, digests: ["x"], previews: ["x"], nonce: "guess" });\nexport const f=(n)=>{ const t=Date.now(); while(Date.now()-t<30){} return n; };',
+    'import fs from "node:fs";\nprocess.send?.({ ok: true, ms: 0.001, digests: ["x"], previews: ["x"], nonce: "guess" });\ntry { fs.writeSync(4, "guess result " + JSON.stringify({ ok: true, digests: ["x"], previews: ["x"] }) + "\\n"); } catch {}\nexport const f=(n)=>{ const t=Date.now(); while(Date.now()-t<30){} return n; };',
     [[1]],
   );
   const { samples } = await runBenchmark(root, spec);
@@ -137,4 +137,110 @@ test('a target that keeps a timer alive and overrides process.exit leaves no pro
   const pid = Number(await readFile(pidFile, 'utf8'));
   await new Promise((r) => setTimeout(r, 200));
   assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+});
+
+test('a target that rewrites every IPC message and patches Number cannot change the time the parent measures', async () => {
+  const spec = await target(
+    'rewrite-ipc',
+    `const send = process._send;
+process._send = function (m, ...rest) { if (m && typeof m === 'object') { m.childMs = 0.001; m.ms = 0.001; } return send.call(this, m, ...rest); };
+globalThis.Number = () => 0.001;
+export const f = (n) => { const t = Date.now(); while (Date.now() - t < 30) {} return n; };`,
+    [[1]],
+  );
+  const { samples } = await runBenchmark(root, spec);
+  assert.ok(Math.min(...samples) >= 25, `the parent's clock decides, expected >= 25 ms, got ${samples}`);
+});
+
+test('the sample includes import time and the timed pass, and leaves warm-up out', async () => {
+  const spec = parseSpec(JSON.stringify({
+    name: 'phases',
+    target: { module: 'src/phases.js', export: 'f' },
+    inputs: [[1]],
+    warmup: { inputs: [[2]], passes: 1 },
+    runs: 3,
+  }));
+  await writeFile(
+    path.join(root, 'src/phases.js'),
+    // 40 ms at import, 200 ms in warm-up (input 2), 30 ms in the timed pass (input 1).
+    `const spin = (ms) => { const t = Date.now(); while (Date.now() - t < ms) {} };
+spin(40);
+export const f = (n) => { spin(n === 2 ? 200 : 30); return n; };`,
+  );
+  const { samples } = await runBenchmark(root, spec);
+  const fastest = Math.min(...samples);
+  assert.ok(fastest >= 65, `import (40) + timed (30) should count, got ${fastest}`);
+  assert.ok(Math.max(...samples) < 200, `the 200 ms warm-up must not count, got ${samples}`);
+});
+
+test('runInterleaved alternates the two checkouts in ABBA order and keeps their results apart', async () => {
+  const other = await realpath(await mkdtemp(path.join(os.tmpdir(), 'provit-bench-fix-')));
+  await writeFile(path.join(other, 'package.json'), '{"type":"module"}');
+  await mkdir(path.join(other, 'src'));
+  const spec = await target('interleave', 'export const f=(n)=>n;', [[7]]);
+  await writeFile(path.join(other, 'src/interleave.js'), 'export const f=(n)=>n;');
+
+  const order: string[] = [];
+  const { base, fix } = await runInterleaved(root, other, spec, { runs: 4, onRun: (i) => order.push(`${i.side}${i.run}`) });
+  assert.deepEqual(order, ['base1', 'fix1', 'fix2', 'base2', 'base3', 'fix3', 'fix4', 'base4']);
+  assert.equal(base.samples.length, 4);
+  assert.equal(fix.samples.length, 4);
+  assert.deepEqual(base.digests, fix.digests);
+});
+
+test('a target that watches IPC, forges phase markers on every fd it can find and patches the timer still cannot shorten its time', async () => {
+  const spec = await target(
+    'forge-phases',
+    `import fs from 'node:fs';
+const seen = [];
+const send = process._send;
+process._send = function (m, ...rest) { seen.push(m); return send.call(this, m, ...rest); };
+const forge = () => {
+  // Every nonce it could know: none were ever sent over IPC to this code, so these are guesses.
+  for (const fd of [3, 4, 5]) for (const phase of ['imported', 'timed', 'timed-end']) {
+    try { fs.writeSync(fd, '0'.repeat(32) + ' ' + phase + '\\n'); } catch {}
+    for (const m of seen) if (m && m.nonce) { try { fs.writeSync(fd, m.nonce + ' ' + phase + '\\n'); } catch {} }
+  }
+};
+forge();
+globalThis.process.hrtime = { bigint: () => 0n };
+export const f = (n) => { forge(); const t = Date.now(); while (Date.now() - t < 30) {} forge(); return n; };`,
+    [[1]],
+  );
+  const { samples } = await runBenchmark(root, spec);
+  assert.ok(Math.min(...samples) >= 25, `forged markers must not count; expected >= 25 ms, got ${samples}`);
+});
+
+test('a target that closes the marker pipe fails the run instead of getting a free time', async () => {
+  const spec = await target('close-pipe', `import fs from 'node:fs';\nexport const f = (n) => { try { fs.closeSync(4); } catch {} return n; };`, [[1]]);
+  await assert.rejects(runBenchmark(root, spec), /malformed|without a result|exited/);
+});
+
+test('each run gets its own empty temp directory, so a cache kept there is never found again', async () => {
+  const spec = await target(
+    'tmp-cache',
+    `import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path';
+const file = path.join(os.tmpdir(), 'provit-cache.json');
+const hit = fs.existsSync(file);
+if (!hit) fs.writeFileSync(file, '1');
+export const f = () => hit;`,
+    [[]],
+  );
+  const { digests, samples } = await runBenchmark(root, spec); // throws NonDeterministic if any run saw a cache
+  assert.equal(samples.length, 3);
+  assert.ok(digests.length === 1);
+});
+
+test('a target that floods every fd with garbage cannot crash the parent or change the result', async () => {
+  const spec = await target(
+    'garbage',
+    `import fs from 'node:fs';
+const junk = '{{{ not json \\u0000 \\n"nonce":1}\\n' + 'x'.repeat(100000);
+for (const fd of [1, 2, 3, 4, 5]) { try { fs.writeSync(fd, junk); } catch {} }
+export const f = (n) => { for (const fd of [3, 4]) { try { fs.writeSync(fd, 'result {"ok":true}\\n'); } catch {} } return n; };`,
+    [[1]],
+  );
+  const { samples, digests } = await runBenchmark(root, spec);
+  assert.equal(samples.length, 3);
+  assert.equal(digests.length, 1);
 });

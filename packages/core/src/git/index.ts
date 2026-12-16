@@ -35,10 +35,11 @@ function cleanGitEnv(): NodeJS.ProcessEnv {
 }
 
 /** Runs git without a shell, so no argument is ever interpreted by one. */
-export async function git(cwd: string, args: string[]): Promise<string> {
+export async function git(cwd: string, args: string[], opts: { timeoutMs?: number } = {}): Promise<string> {
   try {
     const { stdout } = await execFileAsync('git', args, {
       cwd,
+      timeout: opts.timeoutMs,
       maxBuffer: 64 * 2 ** 20,
       env: { ...cleanGitEnv(), GIT_TERMINAL_PROMPT: '0' },
     });

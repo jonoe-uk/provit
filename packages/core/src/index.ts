@@ -2,7 +2,7 @@ export { createBaseline, createFixWorktree, type BaselineOptions } from './basel
 export { measureFix, MeasureRefused, type MeasureOptions } from './measure.js';
 export { headline, renderReport, renderReportJson } from './report/index.js';
 export { publishReport, readTrailers, trailersFor, REPORT_MD, REPORT_JSON, type Published, type Trailers } from './report/publish.js';
-export { scan, findSpecs, rankProfile, type Candidate, type ScanResult } from './detect/index.js';
+export { scan, findSpecs, resolveSpec, rankProfile, type Candidate, type ScanResult } from './detect/index.js';
 export { loadBaseline } from './baseline.js';
 export { loadRecord } from './store.js';
 export { compareSamples, RULES, type ComparisonStats, type Verdict } from './compare/index.js';
@@ -11,4 +11,9 @@ export { parseSpec, BenchSpecSchema, runBenchmark, NonDeterministicError, BenchE
 export { captureEnvironment, environmentMismatches, type Environment } from './env.js';
 export { MAX_ATTEMPTS, type Fixer, type FixRequest, type FixResult } from './fixer/index.js';
 export type { BaselineRecord, ComparisonRecord } from './types.js';
-export { git } from './git/index.js';
+export { git, diffFingerprint } from './git/index.js';
+export { commandLine, quoteArg } from './command.js';
+export { summaryOfBaseline, summaryOfComparison, exitFor, EXIT_CODES } from './summary.js';
+export { verifyReportInGit, type GitVerification } from './report/verify.js';
+export { openPullRequest, type PullRequest, type PullRequestOptions } from './report/pr.js';
+export { runInterleaved } from './bench/index.js';
