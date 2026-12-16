@@ -1,18 +1,24 @@
 {
-  "name": "pruva",
-  "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
-  "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
-  },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
+  "name": "provit-monorepo",
+  "version": "0.0.0",
+  "private": true,
+  "description": "PROVIT: prove every change. Finds a slowdown, fixes it on an isolated branch and proves the fix with before-and-after measurements.",
+  "license": "Apache-2.0",
   "type": "module",
-  "dependencies": {
-    "@modelcontextprotocol/server": "^2.4.0",
+  "workspaces": [
+    "packages/*"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --import tsx --test \"packages/*/test/**/*.test.ts\"",
+    "typecheck": "tsc -p tsconfig.json",
+    "day1": "tsx scripts/day1.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
     "tsx": "^4.23.15",
-    "zod": "^4.6.7"
+    "typescript": "^7.0.2"
   }
 }

@@ -1,0 +1,8 @@
+{
+  "name": "fib",
+  "metric": "time-ms",
+  "target": { "module": "examples/node-fib/src/fib.js", "export": "fib" },
+  "inputs": [[30], [31], [32]],
+  "warmup": { "inputs": [[10], [12]], "passes": 3 },
+  "runs": 10
+}

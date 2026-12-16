@@ -1,0 +1,13 @@
+{
+  "name": "@jonoe/provit-mcp",
+  "version": "0.0.0",
+  "private": true,
+  "description": "PROVIT MCP server (stdio). Day 3.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "dependencies": {
+    "@jonoe/provit-core": "0.0.0",
+    "@modelcontextprotocol/server": "^2.4.0",
+    "zod": "^4.6.7"
+  }
+}

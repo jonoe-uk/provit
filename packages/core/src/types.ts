@@ -1,0 +1,49 @@
+import type { BenchSpec } from './bench/spec.js';
+import type { ComparisonStats, Summary, Verdict } from './compare/index.js';
+import type { Environment } from './env.js';
+import type { Equivalence } from './equivalence.js';
+import type { DiffSummary } from './git/index.js';
+
+export interface BaselineRecord {
+  id: string;
+  createdAt: string;
+  repo: string;
+  baseRef: string;
+  /** The commit the spec was read from and the baseline measured at. */
+  baseCommit: string;
+  specPath: string;
+  /** sha256 of the spec file as committed on the base. */
+  specHash: string;
+  spec: BenchSpec;
+  env: Environment;
+  samples: number[];
+  summary: Summary;
+  digests: string[];
+  previews: string[];
+  warnings: string[];
+  command?: string;
+}
+
+export interface ComparisonRecord {
+  id: string;
+  createdAt: string;
+  baselineId: string;
+  baseCommit: string;
+  specPath: string;
+  specName: string;
+  worktree: string;
+  branch: string;
+  metric: BenchSpec['metric'];
+  stats: ComparisonStats;
+  verdict: Verdict;
+  beforeSamples: number[];
+  afterSamples: number[];
+  equivalence: Equivalence;
+  /** Improved, and outputs matched. The only state that earns a report and a PR. */
+  accepted: boolean;
+  diff: DiffSummary;
+  env: Environment;
+  baselineEnv: Environment;
+  warnings: string[];
+  command?: string;
+}

@@ -1,0 +1,11 @@
+{
+  "name": "@jonoe/provit",
+  "version": "0.0.0",
+  "private": true,
+  "description": "PROVIT CLI. Day 2.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "dependencies": {
+    "@jonoe/provit-core": "0.0.0"
+  }
+}
