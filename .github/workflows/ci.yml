@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  checks:
+    name: Node ${{ matrix.node }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 26] # the oldest version `engines` allows, and the one used in development
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+
+      # The React tests use the Google Chrome on the runner image; PROVIT never downloads a browser.
+      - name: Show versions
+        run: |
+          node --version
+          npm --version
+          git --version
+          google-chrome --version
+
+      - run: npm ci
+
+      - run: npm run typecheck
+
+      - run: npm run build
+
+      # `npm test`, but one file at a time: the tests time real processes and real browsers, and files
+      # running side by side on a small runner would disturb each other's measurements.
+      - name: Test
+        run: node --import tsx --test --test-concurrency=1 "packages/*/test/**/*.test.ts"
