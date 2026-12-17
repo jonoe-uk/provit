@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<title>PROVIT: prove every change</title>
+<meta name="claude:search" content="Landing page for PROVIT, an open-source tool that finds a slowdown in a React or Node project, gets it fixed on its own git branch and measures whether the fix worked. Petrol blue and raspberry, with a bar chart of 20 real benchmark runs and a switch between an accepted fix and a refused one.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="PROVIT finds a slowdown in a React or Node project, gets it fixed on its own git branch, and measures whether the fix worked. Open source.">
+<link rel="canonical" href="https://provit.sh/">
+<meta property="og:title" content="PROVIT: prove every change">
+<meta property="og:description" content="Find a slowdown, fix it on its own git branch, and measure whether the fix worked.">
+<meta property="og:url" content="https://provit.sh/">
+<meta property="og:type" content="website">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&family=JetBrains+Mono:wght@400&family=Outfit:wght@600&display=swap">
+<style>
+:root {
+  color-scheme: light dark;
+  --petrol: #0f4152;
+  --petrol-deep: #0a3140;
+  --mist: #a9cbd6;
+  --slow: #e3587f; /* graphics only, never text; always means "the slow original" */
+  --bg: light-dark(#ffffff, #08242f);
+  --band: light-dark(#e3eff3, #0c2f3d);
+  --ink: light-dark(#0b2f3c, #eaf4f7);
+  --soft: light-dark(#426170, #a9c4ce);
+  --line: light-dark(#c3d8df, #1f4b5b);
+  --fix-bar: light-dark(#8db6c4, #a9cbd6);
+}
+:root[data-theme=light] { color-scheme: light }
+:root[data-theme=dark] { color-scheme: dark }
+* { box-sizing: border-box; min-width: 0 }
+html { scroll-padding-top: 24px }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 17px/1.6 Inter, system-ui, sans-serif; overflow-x: clip }
+h1, h2, h3 { font-family: Outfit, Inter, system-ui, sans-serif; font-weight: 600; line-height: 1.1; margin: 0; text-wrap: balance }
+h1 { font-size: clamp(2.75rem, 7vw, 5rem); line-height: 1; letter-spacing: -.02em }
+h2 { font-size: clamp(1.75rem, 3.6vw, 2.5rem); letter-spacing: -.01em }
+h3 { font-size: 1.25rem }
+p { margin: 0; max-width: 64ch }
+a { color: inherit; text-underline-offset: .2em }
+:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px }
+.hero :focus-visible, footer :focus-visible, .box button:focus-visible { outline-color: #fff }
+code, pre { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: .875em }
+code { overflow-wrap: anywhere }
+pre { margin: 0; padding: 18px 20px; overflow-x: auto; background: light-dark(#0a3140, #051a22); color: #eaf4f7; border-radius: 6px; line-height: 1.7 }
+pre code { overflow-wrap: normal; font-size: 1em }
+.wrap { width: min(1200px, 100% - 40px); margin-inline: auto }
+
+/* Hero */
+.hero { background: var(--petrol); color: #fff; overflow: clip }
+.hero nav { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 28px; padding-block: 18px }
+.hero nav a { display: inline-flex; align-items: center; min-height: 44px; text-decoration: none }
+.hero nav a:hover { text-decoration: underline }
+.hero nav .name { margin-right: auto; font: 600 1.375rem Outfit, system-ui, sans-serif }
+.pitch { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 28px 64px; align-items: end; padding-block: clamp(28px, 5vw, 64px) clamp(32px, 5vw, 56px) }
+.pitch p { font-size: 1.1875rem; line-height: 1.5 }
+.acts { display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: center; margin-top: 22px }
+.acts a { display: inline-flex; align-items: center; min-height: 48px }
+.acts .go { background: #fff; color: var(--petrol-deep); padding: 0 22px; border-radius: 6px; font-weight: 600; text-decoration: none }
+.acts .go:hover { background: #d9eaf0 }
+
+.trial { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 20px 64px; align-items: start }
+fieldset { border: 0; margin: 0; padding: 0 }
+legend { padding: 0; margin-bottom: 10px }
+.picks { display: flex; flex-wrap: wrap; gap: 10px }
+.picks label { position: relative; display: inline-flex; align-items: center; min-height: 48px; padding: 0 18px; border: 2px solid var(--mist); border-radius: 6px; cursor: pointer }
+.picks input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer }
+.picks label:has(:checked) { background: #fff; border-color: #fff; color: var(--petrol-deep); font-weight: 600 }
+.picks label:has(:focus-visible) { outline: 3px solid #fff; outline-offset: 3px }
+.verdict { min-height: 7.5em }
+.verdict strong { display: block; font: 600 2rem/1.1 Outfit, system-ui, sans-serif; margin-bottom: 8px }
+
+.bars { display: flex; align-items: flex-end; gap: clamp(2px, .5vw, 8px); height: clamp(200px, 32vh, 320px); margin-top: 12px }
+.bars i { flex: 1; background: var(--slow); transition: height .45s cubic-bezier(.2, .8, .2, 1) }
+.bars .fix { background: var(--mist) }
+.refused .bars .fix { background: repeating-linear-gradient(135deg, var(--mist) 0 4px, transparent 4px 10px); box-shadow: inset 0 0 0 2px var(--mist) }
+.key { display: flex; flex-wrap: wrap; gap: 4px 28px; margin-top: 26px }
+.key span { display: inline-flex; align-items: center; gap: 10px }
+.key span::before { content: ""; width: 16px; height: 16px; background: var(--slow) }
+.key .fix::before { background: var(--mist) }
+.source { background: var(--petrol-deep); color: #d5e6ec; font-size: .9375rem }
+.source p { padding-block: 14px; max-width: none }
+
+/* Sections */
+section { padding-block: clamp(56px, 8vw, 104px) }
+section > .wrap > h2 + p { margin-top: 16px }
+.band { background: var(--band) }
+
+.steps { list-style: none; counter-reset: s; margin: 40px 0 0; padding: 0 }
+.steps li { counter-increment: s; display: grid; grid-template-columns: 2.5rem minmax(0, 15rem) minmax(0, 1fr); gap: 4px 24px; padding-block: 20px; border-top: 1px solid var(--line); align-items: baseline }
+.steps li::before { content: counter(s); font: 600 1.5rem/1 Outfit, system-ui, sans-serif }
+.steps code { display: block; font-weight: 400; color: var(--soft); margin-top: 4px }
+
+.rules { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 40px 64px; margin-top: 44px }
+.rules p { margin-top: 8px }
+.rules .lead { grid-column: 1 / -1 }
+.rules .lead h3 { font-size: clamp(1.5rem, 3vw, 2rem) }
+
+.split { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 40px 64px; align-items: start }
+.split h2 + p, .split p + p { margin-top: 16px }
+dl { margin: 0 }
+dl div { padding-block: 16px; border-top: 1px solid var(--line) }
+dt { font-weight: 600 }
+dd { margin: 2px 0 0; color: var(--soft) }
+.count { margin-top: 28px }
+.count div { margin-top: 12px }
+.count i { display: block; height: 36px; margin-top: 4px; background: var(--slow) }
+.count .fix i { background: var(--fix-bar) }
+
+.install { display: grid; gap: 28px; margin-top: 36px }
+.install h3 { margin-bottom: 10px }
+.install h3 + p { margin-bottom: 12px }
+.install p + p { margin-top: 12px }
+.box { position: relative }
+.box button { position: absolute; top: 8px; right: 8px; min-height: 44px; padding: 0 14px; border: 0; border-radius: 4px; background: #fff; color: var(--petrol-deep); font: 600 .875rem Inter, system-ui, sans-serif; cursor: pointer }
+.box pre { padding-right: 104px }
+.box button:hover { background: #d9eaf0 }
+
+footer { background: var(--petrol); color: #fff }
+footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 32px; align-items: center; padding-block: 28px }
+footer p { margin-right: auto }
+footer a { display: inline-flex; align-items: center; min-height: 44px }
+
+@media (max-width: 800px) {
+  .pitch, .trial, .split, .rules { grid-template-columns: minmax(0, 1fr) }
+  .steps li { grid-template-columns: 2rem minmax(0, 1fr); gap: 4px 12px }
+  .steps p { grid-column: 2 }
+}
+@media (max-width: 480px) {
+  .hero nav { column-gap: 14px; font-size: .9375rem }
+  .box pre { padding: 64px 16px 16px }
+}
+@media (prefers-reduced-motion: reduce) { .bars i { transition: none } }
+</style>
+</head>
+<body>
+
+<header class="hero" id="top">
+  <nav class="wrap" aria-label="Main">
+    <a class="name" href="#top">PROVIT</a>
+    <a href="#how">How it works</a>
+    <a href="#install">Install</a>
+    <a href="https://github.com/jonoe-uk/provit">GitHub</a>
+  </nav>
+
+  <div class="wrap pitch">
+    <h1>Prove every change.</h1>
+    <div>
+      <p>PROVIT finds a slowdown in a React or Node project, gets it fixed on its own git branch, and measures whether the fix worked.</p>
+      <div class="acts">
+        <a class="go" href="#install">Install from source</a>
+        <a href="https://github.com/jonoe-uk/provit">Read the code</a>
+      </div>
+    </div>
+  </div>
+
+  <div id="trial">
+    <div class="wrap trial">
+      <fieldset>
+        <legend>A contact list is slow to filter. Pick a fix:</legend>
+        <div class="picks">
+          <label><input type="radio" name="fix" value="memo" checked>Memoise each row</label>
+          <label><input type="radio" name="fix" value="drop">Show only 20 rows</label>
+        </div>
+      </fieldset>
+      <p class="verdict" id="verdict" aria-live="polite"><strong>Accepted</strong>42.6% faster, and the page it renders is identical to main at every step.</p>
+    </div>
+    <div class="wrap key">
+      <span>Main, median 429.9 ms</span>
+      <span class="fix" id="fixkey">Fix, median 246.7 ms</span>
+    </div>
+    <div class="bars" id="bars" role="img" aria-label="Bar chart of 20 alternating runs. Every run of the fix is faster than every run of main."></div>
+  </div>
+  <div class="source">
+    <p class="wrap">Each bar is one real run in a fresh Chrome: the time for the page to settle after typing two letters and clearing the filter. The slowdown was planted in <a href="https://github.com/jonoe-uk/provit/tree/main/examples/react-list">an example app</a>. Measured on an Apple M6, 17 December 2026.</p>
+  </div>
+</header>
+
+<main>
+<section id="how">
+  <div class="wrap">
+    <h2>From slow to proven in five commands</h2>
+    <p>Run them yourself, or let a coding agent run them. The fix comes from you or your agent. PROVIT does the measuring.</p>
+    <ol class="steps">
+      <li><h3>Find the slowdown<code>provit scan</code></h3><p>Profiles your benchmark and ranks the functions or components that cost the most.</p></li>
+      <li><h3>Measure main<code>provit baseline</code></h3><p>Runs the benchmark on a clean checkout of your base commit and records the timings and the outputs.</p></li>
+      <li><h3>Fix it on a branch<code>provit worktree</code></h3><p>Creates a separate git worktree for the fix. The files you are working on are never touched.</p></li>
+      <li><h3>Measure the fix<code>provit measure</code></h3><p>Runs main and the fix in turn, 10 times each, then compares their speed and their outputs.</p></li>
+      <li><h3>Commit the proof<code>provit report</code></h3><p>Commits the fix with a report of every figure and the command to reproduce it. If the fix was accepted, <code style="display:inline">provit pr</code> can open the pull request.</p></li>
+    </ol>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap">
+    <h2>What counts as proof</h2>
+    <div class="rules">
+      <div class="lead"><h3>A faster fix that changes the output is refused.</h3><p>PROVIT compares what your code returns, or what your component renders, before and after the fix. In the example above, showing only 20 rows was the faster of the two fixes. It was refused because main shows 240.</p></div>
+      <div><h3>The gain has to beat the noise</h3><p>A timing must improve by at least 5%, and by more than twice the variation between runs. Anything less is reported as no clear change.</p></div>
+      <div><h3>Both sides run under the same conditions</h3><p>Main is measured again alongside the fix, in alternating runs, so a busy or warming machine affects both.</p></div>
+      <div><h3>A fix cannot rewrite its own test</h3><p>The benchmark is always read from your base branch, never from the branch that holds the fix.</p></div>
+      <div><h3>Bad results are written down too</h3><p>If a fix is slower or changes the output, the report and the commit say so, and PROVIT will not open a pull request for it.</p></div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap split">
+    <div>
+      <h2>One benchmark, one number</h2>
+      <p>Each benchmark measures a single metric, so a result is never an average of different things.</p>
+      <div class="count" role="img" aria-label="Components rendered in the contact list example: 515 on main, 171 with memoised rows.">
+        <p>Components rendered in the contact list example</p>
+        <div>Main: 515<i style="width:100%"></i></div>
+        <div class="fix">Memoised rows: 171<i style="width:33.2%"></i></div>
+      </div>
+    </div>
+    <dl>
+      <div><dt>Running time</dt><dd>Node. How long your function takes, including its import.</dd></div>
+      <div><dt>Interaction latency</dt><dd>React. Time from each click or keystroke until the page settles.</dd></div>
+      <div><dt>Render time</dt><dd>React. Time React spends rendering your components.</dd></div>
+      <div><dt>Render count</dt><dd>React. Exactly how many component renders React carried out.</dd></div>
+    </dl>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap split">
+    <div>
+      <h2>The result stays in your git history</h2>
+      <p>Every report is committed with the fix, and the outcome is recorded in the commit message, where your team and your tools can read it.</p>
+      <p>In CI, <code>provit check</code> fails the build unless the report shows an accepted fix and matches the code in the commit.</p>
+    </div>
+    <pre tabindex="0" aria-label="Commit trailers from the accepted fix"><code>Provit-Metric: interaction-latency
+Provit-Result: improved
+Provit-Equivalent: yes
+Provit-Report: provit-report.json</code></pre>
+  </div>
+</section>
+
+<section id="install">
+  <div class="wrap">
+    <h2>Install from source</h2>
+    <p>PROVIT is a pre-release and is not on npm yet. You need Node 22 or newer. React benchmarks also need React 18 or newer and Google Chrome.</p>
+    <!-- After the npm publish, replace the two source blocks with the npx commands. -->
+    <div class="install">
+      <div>
+        <h3>Build it</h3>
+        <div class="box"><pre tabindex="0"><code>git clone https://github.com/jonoe-uk/provit.git
+cd provit
+npm install
+npm run build</code></pre></div>
+      </div>
+      <div>
+        <h3>Add it to Claude Code</h3>
+        <p>Run this in the repository you want to speed up, with the path to your copy of PROVIT. Cursor and VS Code take the same command in their own MCP settings.</p>
+        <div class="box"><pre tabindex="0"><code>claude mcp add provit -- node /path/to/provit/packages/mcp/dist/provit-mcp.mjs</code></pre></div>
+      </div>
+      <div>
+        <h3>Or use the command line</h3>
+        <div class="box"><pre tabindex="0"><code>node /path/to/provit/packages/cli/dist/provit.mjs help</code></pre></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap split">
+    <h2>What it does not do</h2>
+    <div>
+      <p>PROVIT checks the inputs and interactions in your benchmark. It cannot vouch for cases the benchmark leaves out.</p>
+      <p>It is not a sandbox. The code being measured runs on your machine, so read the diff before you merge, as you would for any change.</p>
+      <p>PROVIT never pushes a branch or opens a pull request unless you ask. An agent can only do it if you start the server with <code>--allow-pr</code>.</p>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <p>PROVIT is open source under Apache-2.0, from jonoe̸.</p>
+    <a href="https://github.com/jonoe-uk/provit">GitHub</a>
+    <a href="https://github.com/jonoe-uk/provit/issues">Report a problem</a>
+  </div>
+</footer>
+
+<script>
+{
+  // Real samples from `provit measure` on examples/react-list, 17 December 2026, in ms.
+  const results = {
+    memo: {
+      main: [429.8, 430, 429.9, 429.7, 430.5, 430, 430.7, 429.9, 429.7, 429.9],
+      fix: [246.4, 246.9, 246.6, 245.9, 247.3, 246.7, 246.5, 246.9, 246.6, 246.7],
+      median: '246.7', title: 'Accepted',
+      text: '42.6% faster, and the page it renders is identical to main at every step.',
+    },
+    drop: {
+      main: [429.9, 430.1, 430.1, 429.9, 430, 429.9, 430.2, 429.7, 429.9, 429.9],
+      fix: [142.9, 142.6, 141.2, 141.8, 140, 141.6, 141.2, 141.7, 141.5, 141],
+      median: '141.5', title: 'Refused',
+      text: '67.1% faster, but the page is different: it lists 20 contacts where main lists 240.',
+    },
+  };
+  const $ = (id) => document.getElementById(id);
+  // Runs alternate: main, fix, fix, main, main, fix, fix, main...
+  const isFix = (i) => i % 4 === 1 || i % 4 === 2;
+  $('bars').innerHTML = Array.from({ length: 20 }, (_, i) => `<i class="${isFix(i) ? 'fix' : 'main'}"></i>`).join('');
+
+  const show = (name, announce) => {
+    const r = results[name];
+    const next = { main: 0, fix: 0 };
+    for (const bar of $('bars').children) {
+      const side = bar.className;
+      bar.style.height = `${(r[side][next[side]++] / 431) * 100}%`;
+    }
+    $('trial').classList.toggle('refused', name === 'drop');
+    $('fixkey').textContent = `Fix, median ${r.median} ms`;
+    if (announce) {
+      const title = document.createElement('strong');
+      title.textContent = r.title;
+      $('verdict').replaceChildren(title, r.text);
+    }
+  };
+  for (const input of document.querySelectorAll('input[name=fix]')) input.addEventListener('change', () => show(input.value, true));
+  const checked = document.querySelector('input[name=fix]:checked').value;
+  show(checked, checked !== 'memo');
+
+  for (const box of document.querySelectorAll('.box')) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = 'Copy';
+    button.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(box.querySelector('code').textContent);
+        button.textContent = 'Copied';
+      } catch {
+        button.textContent = 'Press Ctrl or Cmd+C';
+        getSelection().selectAllChildren(box.querySelector('code'));
+      }
+      setTimeout(() => { button.textContent = 'Copy'; }, 2000);
+    });
+    box.append(button);
+  }
+}
+</script>
+</body>
+</html>
