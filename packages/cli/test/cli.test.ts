@@ -109,7 +109,8 @@ describe('scan, baseline, worktree, measure, report', { concurrency: false }, ()
     assert.equal(result.specPath, FIB_SPEC);
     assert.equal(result.candidates[0]?.function, 'fib');
     assert.equal(result.candidates[0]?.file, FIB_FILE);
-    assert.ok(result.candidates[0]!.selfPct > 50, `fib should dominate the run, got ${result.candidates[0]!.selfPct}%`);
+    // The share is of the whole process, Node's own startup included: about 60% on a quiet machine, under 50% on a busy CI runner.
+    assert.ok(result.candidates[0]!.selfPct > 25, `fib should be a large share of the run, got ${result.candidates[0]!.selfPct}%`);
     assert.match((await provit(repo, 'scan')).out, /1\s+fib\s+examples\/node-fib\/src\/fib\.js:2/);
   });
 
