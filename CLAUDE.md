@@ -39,6 +39,7 @@ Never commit or push unless asked.
 - `scripts/build.mjs`: esbuild bundles. `runner.mjs` and `canonical.mjs` are copied beside each bundle because the runner starts as its own bare `node` process. `react-hook.js` and `react-harness.js` are copied beside it too (they are bundled into the page at run time), and `esbuild` and `playwright-core` stay external, loaded only for a React spec.
 - `examples/`: small apps with planted slowdowns (`node-fib`, `react-list`). They double as end-to-end tests. A React example needs `react` and `react-dom`: the tests link the repo's `node_modules` into the scratch repo root (git-excluded).
 - `packages/core/test/fixtures/`: candidate fixes used by tests. Keep them out of `examples/` so an agent working on an example cannot read the answer.
+- `site/`: the provit.sh landing page, one static `index.html` with self-hosted fonts (`site/fonts/`, OFL). The chart uses real samples from `provit measure` on `react-list`, written into the page. `.github/workflows/site.yml` deploys it to GitHub Pages when it changes on main.
 
 ## Rules that must not be broken
 
@@ -106,4 +107,4 @@ CLI: every human output ends with `Ran: <exact command>` (paths made absolute); 
 
 ## Status
 
-Days 1 to 4 of 7 done (Node core, CLI, trailers, MCP server, build, PR opening, git-verified check, interleaved measuring, React specs). The MCP server is tested over real stdio with the official MCP client, not yet by hand in Claude Code, Cursor and VS Code. Next: Day 5, the Claude Code plugin. Day 6: publish (bundle core into both packages, add LICENSE, decide on package-lock.json).
+Days 1 to 4 of 7 done (Node core, CLI, trailers, MCP server, build, PR opening, git-verified check, interleaved measuring, React specs). The MCP server is tested over real stdio with the official MCP client, not yet by hand in Claude Code, Cursor and VS Code. Next: Day 5, the Claude Code plugin. Day 6: publish (bundle core into both packages, decide on package-lock.json).
